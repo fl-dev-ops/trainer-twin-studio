@@ -10,8 +10,8 @@ import { crossHostRoute, dashRoute } from "@/lib/routes";
 
 export { isStudioRole, LEARNER_ROLE, STUDIO_ROLES, type OrgRole } from "@/lib/roles";
 
-/** hideRoleplay: org metadata flag for twin-only orgs (no Role play menus or pages). */
-export type SessionOrg = { id: string; slug: string; accentColor: string | null; hideRoleplay?: boolean; bots?: boolean };
+/** hideRoleplay: org metadata flag for twin-only orgs; hideTwin: the mirror, for role-play-only orgs (no Twin menus or pages). */
+export type SessionOrg = { id: string; slug: string; accentColor: string | null; hideRoleplay?: boolean; hideTwin?: boolean; bots?: boolean };
 export type TrainerOrg = SessionOrg & {
   role: string;
   user: { id: string; name: string; email: string };
@@ -28,6 +28,11 @@ export function parseAccentColor(metadata: string | null): string | null {
 /** `{ "hideRoleplay": true }` in the org metadata: a twin-only org (set per org in the database). */
 export function parseHideRoleplay(metadata: string | null): boolean {
   return orgMetadata(metadata).hideRoleplay === true;
+}
+
+/** `{ "hideTwin": true }` in the org metadata: a role-play-only org, the mirror of hideRoleplay (set per org in the database). */
+export function parseHideTwin(metadata: string | null): boolean {
+  return orgMetadata(metadata).hideTwin === true;
 }
 
 /**
@@ -109,6 +114,7 @@ export async function getSessionOrg(): Promise<SessionOrg | null> {
     slug: member.organization.slug,
     accentColor: parseAccentColor(member.organization.metadata),
     hideRoleplay: parseHideRoleplay(member.organization.metadata),
+    hideTwin: parseHideTwin(member.organization.metadata),
     bots: parseBotsEnabled(member.organization.metadata),
   };
 }
@@ -128,6 +134,7 @@ export async function studioOrg(): Promise<TrainerOrg> {
     slug: member.organization.slug,
     accentColor: parseAccentColor(member.organization.metadata),
     hideRoleplay: parseHideRoleplay(member.organization.metadata),
+    hideTwin: parseHideTwin(member.organization.metadata),
     bots: parseBotsEnabled(member.organization.metadata),
     role: member.role,
     user: { id: session.user.id, name: session.user.name, email: session.user.email },
@@ -157,6 +164,13 @@ export async function requireStudioMember(): Promise<TrainerOrg> {
 export async function requireRoleplayOrg(): Promise<TrainerOrg> {
   const org = await requireStudioMember();
   if (org.hideRoleplay) redirect(dashRoute("/twin"));
+  return org;
+}
+
+/** Page guard for Twin pages: studio members of an org that has twin (role-play-only orgs are sent to Role play). */
+export async function requireTwinOrg(): Promise<TrainerOrg> {
+  const org = await requireStudioMember();
+  if (org.hideTwin) redirect(dashRoute("/roleplay"));
   return org;
 }
 

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { requireStudioMember } from "@/lib/org";
+import { requireTwinOrg } from "@/lib/org";
 
 export const dynamic = "force-dynamic";
 
@@ -8,6 +8,6 @@ export const dynamic = "force-dynamic";
  * through twinServer() and the tRPC router, since a layout is not re-run on every client navigation.
  */
 export default async function TwinLayout({ children }: { children: ReactNode }) {
-  await requireStudioMember();
+  await requireTwinOrg();
   return children;
 }
