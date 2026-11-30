@@ -170,10 +170,11 @@ export const usesBeforeSettings = (data: unknown, kind?: string | null) =>
   kind === "TWIN" || asRecord(asRecord(data)?.before) !== null || asRecord(asRecord(data)?.roleplayBrief) !== null
   || ["roleplay-skill", "scenario-ingest"].includes(String(asRecord(data)?.source ?? ""));
 
-export function beforeSettings(data: unknown): BeforeSettings {
+export function beforeSettings(data: unknown, kind?: string | null): BeforeSettings {
   const settings = storedBefore(data);
   return {
-    preScreenshare: settings?.preScreenshare === true,
+    // Role plays share screen by default — the whole session is recorded — and are off only when explicitly turned off.
+    preScreenshare: kind === "ROLEPLAY" ? settings?.preScreenshare !== false : settings?.preScreenshare === true,
     preUpload: settings?.preUpload === true,
     preUploadRequired: settings?.preUpload === true && settings?.preUploadRequired === true,
     duringUpload: settings?.duringUpload === true,
@@ -187,7 +188,7 @@ export function beforeSettings(data: unknown): BeforeSettings {
 /** What the session screen offers for this agent: its before settings, else the older role-play rules. */
 export function contextUploadFromAgentData(data: unknown, kind?: string | null): AgentContextUpload {
   if (!usesBeforeSettings(data, kind)) return resolveContextUpload(contextConfigFromAgentData(data));
-  const settings = beforeSettings(data);
+  const settings = beforeSettings(data, kind);
   return {
     required: settings.preUploadRequired === true,
     prompt: settings.uploadInstruction,

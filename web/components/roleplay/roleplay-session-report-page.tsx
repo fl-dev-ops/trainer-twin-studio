@@ -81,11 +81,26 @@ export function RoleplaySessionReportPage({ session }: { session: Session }) {
               </span>
             </p>
           </div>
-          {report?.score !== undefined ? (
-            <span className={cn("rounded-full px-3 py-1 text-sm font-semibold tabular-nums", scoreTone(report.score))}>
-              {report.score} / 100 · {report.score >= 70 ? "Pass" : "Not yet"}
-            </span>
-          ) : null}
+          <div className="flex shrink-0 flex-col items-end gap-3">
+            {report?.score !== undefined ? (
+              <span className={cn("rounded-full px-3 py-1 text-sm font-semibold tabular-nums", scoreTone(report.score))}>
+                {report.score} / 100 · {report.score >= 70 ? "Pass" : "Not yet"}
+              </span>
+            ) : null}
+            {session.hasVideo ? (
+              <div className="flex w-full flex-col gap-1.5 sm:w-60">
+                <video
+                  src={`/api/sessions/${encodeURIComponent(session.id)}/video`}
+                  controls
+                  preload="metadata"
+                  className="aspect-video w-full rounded-tt-md bg-(--sidebar) object-cover"
+                />
+                <span className="text-overline text-center text-muted-foreground sm:text-left">
+                  Recording{length ? ` · ${length}` : ""}
+                </span>
+              </div>
+            ) : null}
+          </div>
         </article>
 
         {!report ? (
