@@ -341,7 +341,7 @@ const builderRouter = t.router({
       builder: builder ? { ...builder, persona: agent.persona.slug } : null,
       // The main persona's character for this role play (the builder edits it with the persona it picks).
       character: (await db.agentPersona.findFirst({ where: { agentId: agent.id, persona: { slug: agent.persona.slug } }, select: { character: true } }))?.character ?? "",
-      before: beforeSettings(agent.data),
+      before: beforeSettings(agent.data, "ROLEPLAY"),
       introVideoUrl: introVideos[agent.slug] ?? null,
       tools: toolSettings(agent.data),
       // A role play the copilot wrote: its core fields (editable here) and its script (changed through the copilot).
@@ -576,7 +576,7 @@ const builderRouter = t.router({
         const managed = current.primarySkillId && (await skillOwnership(ctx.user.orgId, tx)).mode === "managed";
         await tx.agent.update({
           where: { id: agent.id },
-          data: { data: { ...(managed ? packageFieldsOmitted(data) : data), ...(input.before ? { before: { ...beforeSettings(data), ...input.before } } : {}), ...(input.tools ? { tools: input.tools } : {}) } as Prisma.InputJsonValue },
+          data: { data: { ...(managed ? packageFieldsOmitted(data) : data), ...(input.before ? { before: { ...beforeSettings(data, "ROLEPLAY"), ...input.before } } : {}), ...(input.tools ? { tools: input.tools } : {}) } as Prisma.InputJsonValue },
         });
       });
       return { ok: true };
@@ -601,7 +601,7 @@ const sessionsRouter = t.router({
   get: studioProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ ctx, input }) => {
     const row = await db.interviewSession.findFirst({
       where: roleplaySessions(ctx.user.orgId, { id: input.id }),
-      select: { ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, agent: { select: { id: true, slug: true, version: true, primarySkillId: true, name: true, data: true, persona: { select: personaSelect } } } },
+      select: { ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, evidence: true, videoEgressId: true, agent: { select: { id: true, slug: true, version: true, primarySkillId: true, name: true, data: true, persona: { select: personaSelect } } } },
     });
     if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
     const snapshot = asRecord(row.compiledSnapshot);
@@ -614,8 +614,10 @@ const sessionsRouter = t.router({
       select: personaSelect,
     }) ?? row.agent.persona;
     const savedPersona = asRecord(snapshot.persona).data;
+    const evidence = asRecord(row.evidence);
     return {
       ...sessionItem(row),
+      hasVideo: Boolean(row.videoEgressId || evidence.videoS3Key || evidence.videoUrl),
       client: clientOf(savedPersona ? { ...played, data: savedPersona as Prisma.JsonValue } : played),
       report: roleplayReport(row.report),
       turns: transcriptTurns(row.transcript).map((turn) => ({ who: turn.who === "learner" ? ("learner" as const) : ("client" as const), text: turn.text })),
