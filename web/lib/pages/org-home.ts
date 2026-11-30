@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import type { OrgHome } from "@/components/org/org-home";
 import { db } from "@/lib/db";
 import { learnerBalance } from "@/lib/minutes";
-import { parseHideRoleplay } from "@/lib/org";
+import { parseHideRoleplay, parseHideTwin } from "@/lib/org";
 import { isStudioMember, trainerProfile, twinAccessFor, twinProfile } from "@/lib/pages/learner";
 import { resolveSessionUser } from "@/lib/session-user";
 import { isAllSkillsTwin, twinSharePath } from "@/lib/twin-access";
@@ -27,10 +27,12 @@ export async function loadOrgHome(): Promise<OrgHomeView> {
   if (!org) return { kind: "notFound" };
 
   const studio = user ? await isStudioMember(org.id, user.id) : false;
+  // A role-play-only org (hideTwin) shows no twins or trainer on its home — only the learner's assigned role plays.
+  const hideTwin = parseHideTwin(org.metadata);
 
   // The main twins: each trainer's all-skills twin on their own persona (opened at /t/<username>). Their skill twins
   // are the topics the trainer covers ("What brings you to …"), as on a Delphi profile.
-  const agents = await db.agent.findMany({
+  const agents = hideTwin ? [] : await db.agent.findMany({
     where: { orgId: org.id, kind: "TWIN", archivedAt: null, persona: { isOwn: true } },
     orderBy: { createdAt: "asc" },
     select: { id: true, name: true, data: true, personaId: true },
@@ -52,7 +54,7 @@ export async function loadOrgHome(): Promise<OrgHomeView> {
   }));
 
   // No main twin yet: still show who the org's trainer is (their own persona), just with nothing to start.
-  const ownPersona = twins.length ? null : await db.persona.findFirst({ where: { orgId: org.id, isOwn: true }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  const ownPersona = twins.length || hideTwin ? null : await db.persona.findFirst({ where: { orgId: org.id, isOwn: true }, orderBy: { createdAt: "asc" }, select: { id: true } });
   const trainer = ownPersona ? await trainerProfile(ownPersona.id) : null;
 
   // A learner's role plays: assigned and not cancelled, practised or not (limited only by their minutes).

@@ -34,9 +34,11 @@ export function ShellFallback() {
   return isFullscreen(usePathname()) ? null : <LoadingTable />;
 }
 
-export function AppShell({ children, hideRoleplay = false, bots = false, orgs = [], orgId = null }: {
+export function AppShell({ children, hideRoleplay = false, hideTwin = false, bots = false, orgs = [], orgId = null }: {
   children: ReactNode;
   hideRoleplay?: boolean;
+  /** A role-play-only org (org metadata flag): no Twin group. */
+  hideTwin?: boolean;
   /** The org may use bots (org metadata flag). */
   bots?: boolean;
   /** The studio orgs this person can switch between, and the one this page is in. */
@@ -52,7 +54,7 @@ export function AppShell({ children, hideRoleplay = false, bots = false, orgs = 
       className="h-svh min-h-0 overflow-hidden"
       style={{ "--sidebar-width-left": "18rem" } as CSSProperties}
     >
-      <AppSidebar hideRoleplay={hideRoleplay} bots={bots} orgs={orgs} orgId={orgId} />
+      <AppSidebar hideRoleplay={hideRoleplay} hideTwin={hideTwin} bots={bots} orgs={orgs} orgId={orgId} />
       {/* Prototype: flat content panel, flush against the rail (reference .main). */}
       <SidebarInset className="min-h-0 overflow-hidden">
         {/* Desktop collapses via the sidebar logo; on mobile the sidebar is a drawer and needs an opener. */}
