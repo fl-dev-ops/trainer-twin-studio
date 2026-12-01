@@ -323,6 +323,7 @@ const beforeInput = z.object({
   preUpload: z.boolean(),
   preUploadRequired: z.boolean().optional(),
   duringUpload: z.boolean(),
+  autoShareReport: z.boolean().optional(),
   uploadTitle: z.string().trim().max(80),
   uploadInstruction: z.string().trim().max(300),
   callMinutes: z.number().int().min(1).max(60).nullable().optional(),

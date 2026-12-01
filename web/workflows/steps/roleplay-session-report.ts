@@ -1,5 +1,6 @@
 import { FatalError, getWorkflowMetadata, RetryableError } from "workflow";
 import { ReportError } from "@/lib/report-model";
+import { shareRoleplayReportIfEnabled } from "@/lib/roleplay/share-report";
 import {
   buildRoleplayReport,
   loadRoleplayReportInput,
@@ -39,6 +40,12 @@ generateRoleplayReport.maxRetries = 3;
 export async function storeRoleplayReport(sessionId: string, report: RoleplayReport) {
   "use step";
   await saveRoleplayReport(sessionId, getWorkflowMetadata().workflowRunId, report);
+}
+
+/** Emails the learner their report when the role play has auto-share on. Idempotent; never fails the workflow. */
+export async function shareRoleplayReport(sessionId: string) {
+  "use step";
+  await shareRoleplayReportIfEnabled(sessionId);
 }
 
 export async function failRoleplayReport(sessionId: string) {

@@ -323,6 +323,13 @@ export function RoleplayBriefEditPage({ slug, brief, before: initialBefore, intr
                 </SectionRow>
               </div>
             </PageSection>
+            <PageSection title="After the call" description="What the learner gets once their report is ready.">
+              <div className={SECTION_CARD}>
+                <SectionRow title="Email the report to the learner" detail="When the report is ready, email the learner their summary, score, rubric and goals.">
+                  <SwitchToggle checked={before.autoShareReport === true} onChange={(on) => saveSettings({ before: { ...before, autoShareReport: on } }, `Emailing the report to the learner turned ${on ? "on" : "off"}`)} label="Email the report to the learner" />
+                </SectionRow>
+              </div>
+            </PageSection>
             <PageSection title="AI tools" description="Tools the AI can use during the call. Turn on only what this role play needs.">
               <div className={SECTION_CARD}>
                 {TOOL_ROWS.map((row) => (

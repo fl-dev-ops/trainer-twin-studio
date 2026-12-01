@@ -3,6 +3,7 @@ import { Resend } from "resend";
 import { otpEmail, type OtpEmailArgs } from "@/emails/otp";
 import { personEmail, type PersonEmailArgs } from "@/emails/person";
 import { orgCreditsEmail, type OrgCreditsEmailArgs } from "@/emails/org-credits";
+import { roleplayReportEmail, type RoleplayReportEmailArgs } from "@/emails/session-report";
 import type { BillingEmailArgs } from "@/emails/billing-shared";
 import { invoiceIssuedEmail } from "@/emails/invoice-issued";
 import { invoiceReminderEmail } from "@/emails/invoice-reminder";
@@ -13,8 +14,8 @@ import { issueReportEmail } from "@/emails/issue-report";
 import { supportRequestEmail } from "@/emails/support-request";
 import type { IssueReportEmailArgs } from "@/emails/report-shared";
 
-export { personEmail, orgCreditsEmail };
-export type { PersonEmailArgs, OrgCreditsEmailArgs, BillingEmailArgs };
+export { personEmail, orgCreditsEmail, roleplayReportEmail };
+export type { PersonEmailArgs, OrgCreditsEmailArgs, BillingEmailArgs, RoleplayReportEmailArgs };
 
 const resendApiKey = process.env.RESEND_API_KEY;
 export const resend = resendApiKey ? new Resend(resendApiKey) : null;
@@ -104,6 +105,11 @@ export function sendPersonEmail(args: PersonEmailArgs) {
 
 export function sendOrgCreditsEmail(args: OrgCreditsEmailArgs) {
   return sendEmail({ to: args.to, ...orgCreditsEmail(args), idempotencyKey: args.idempotencyKey });
+}
+
+/** A learner's role-play report, sent when the role play has "Email the report to the learner" on. */
+export function sendRoleplayReportEmail(args: RoleplayReportEmailArgs) {
+  return sendEmail({ to: args.to, ...roleplayReportEmail(args), idempotencyKey: args.idempotencyKey });
 }
 
 /** Billing emails keep their own sender; replies go to support (Billing rule 21). */
