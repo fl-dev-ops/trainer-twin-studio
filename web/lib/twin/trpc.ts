@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { db, withLock } from "@/lib/db";
+import { pausedReason } from "@/lib/billing/paused";
 import { builtFrom } from "@/lib/skill-sources";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { beforeSettings } from "@/lib/context-upload";
@@ -29,6 +30,11 @@ import { AVATAR_VIDEO_TYPES, AvatarError, avatarPhotoUrl, avatarState, avatarVid
 import { getRun } from "workflow/api";
 import { isTwinReport, reportState } from "@/lib/twin/session-report";
 import { stripAttachments } from "@/lib/markers";
+import { askCard, cardsEnabled, markCard, requireCards, startCards } from "@/lib/calibration/methods/cards";
+import { OFF_REASON_CODES } from "@/lib/calibration/reasons";
+import { calibrationRefusals } from "@/lib/calibration/runs";
+import { MAX_CORRECTION_CHARS } from "@/lib/calibration/verdicts";
+import { cardsReview, cardsRuns } from "@/lib/calibration/views";
 import { rawScore, type CalibrationScore } from "@/lib/twin/calibration-score";
 import { sessionEvidence } from "@/lib/twin/evidence";
 import { updateTwin } from "@/lib/twin/manage";
@@ -149,7 +155,7 @@ export function learnerActivity(
 /** Calibrations of one twin, newest first, with their rating counts. */
 async function calibrationRows(orgId: string, agentId: string) {
   const rows = await db.twinCalibration.findMany({
-    where: { session: { orgId, agentId, deletedAt: null } },
+    where: { session: { orgId, agentId, deletedAt: null, mode: "voice" } }, // text visits are listed as their run (cardsRuns)
     orderBy: { createdAt: "desc" },
     take: 100, // the newest (specs/practice.md rule 15)
     select: {
@@ -548,15 +554,48 @@ const usersRouter = t.router({
   }),
 });
 
-/** One calibration of this org that can still be seen: its call not deleted, its twin not archived (rule 15). */
-const orgCalibration = (orgId: string, id: string) => ({ id, session: { orgId, deletedAt: null, agent: { archivedAt: null } } });
+/** One voice calibration of this org that can still be seen: its call not deleted, its twin not archived (rule 15). */
+const orgCalibration = (orgId: string, id: string) => ({ id, session: { orgId, mode: "voice", deletedAt: null, agent: { archivedAt: null } } });
+
+/** Calibrating by cards (lib/calibration/methods/cards.ts): the twin answers ten questions in text, each marked. */
+const answerId = z.string().min(1).max(100);
+const cardsRouter = t.router({
+  /** Starts a visit: the person's open run (or a new one) and the text session the twin answers in. */
+  start: studioProcedure.input(slugInput).mutation(({ ctx, input }) => twinCall(async () => {
+    const found = await findTwinAgent(ctx.user.orgId, input.slug);
+    return startCards({ orgId: ctx.user.orgId, user: ctx.user, agent: { id: found.id, slug: found.slug } });
+  })),
+  ask: studioProcedure
+    .input(z.object({ sessionId: z.string().min(1).max(100), answerId }))
+    .mutation(({ ctx, input }) => askCard({ orgId: ctx.user.orgId, userId: ctx.user.id, ...input })),
+  mark: studioProcedure
+    .input(z.object({
+      answerId,
+      rating: z.enum(["like", "off"]),
+      reasons: z.array(z.enum(OFF_REASON_CODES)).max(OFF_REASON_CODES.length).optional(),
+      correction: z.string().trim().max(MAX_CORRECTION_CHARS).nullable().optional(),
+    }))
+    .mutation(({ ctx, input: { answerId, ...verdict } }) => markCard({ orgId: ctx.user.orgId, userId: ctx.user.id, answerId, verdict })),
+  /** One run's marked answers, for its review page. */
+  get: studioProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ ctx, input }) => {
+    await requireCards(ctx.user.orgId);
+    const review = await cardsReview(ctx.user.orgId, input.id);
+    if (!review) throw refusals.notFound();
+    const { agentId, ...run } = review;
+    const agent = await db.agent.findUniqueOrThrow({ where: { id: agentId }, select: { slug: true, name: true, persona: personaFace } });
+    return { ...run, slug: agent.slug, twinName: agent.name, photoUrl: aiAvatarUrl(agent.persona) };
+  }),
+});
 
 const calibrationsRouter = t.router({
   /** One twin's calibrations with their like/off counts. */
   list: studioProcedure.input(slugInput).query(({ ctx, input }) => twinCall(async () => {
     const found = await findTwinAgent(ctx.user.orgId, input.slug);
-    const [rows, persona, admin] = await Promise.all([
+    const [rows, cards, cardsOn, paused, persona, admin] = await Promise.all([
       calibrationRows(ctx.user.orgId, found.id),
+      cardsRuns(ctx.user.orgId, found.id),
+      cardsEnabled(ctx.user.orgId),
+      pausedReason(ctx.user.orgId, "studio"),
       db.agent.findUniqueOrThrow({ where: { id: found.id }, select: { persona: personaFace } }),
       orgAdmin(ctx.user.orgId),
     ]);
@@ -571,6 +610,11 @@ const calibrationsRouter = t.router({
       name: found.name,
       face: { person: admin, avatarUrl: aiAvatarUrl(persona.persona) },
       calibrations: rows.map((row) => omitRatings(row)),
+      /** Cards runs, and whether this org can start one (lib/calibration/methods/cards.ts). */
+      cards: cardsOn ? cards : [],
+      cardsOn,
+      /** Cards spend no minutes, so only a paused org stops them (blocked is the call's refusal: credits too). */
+      paused,
       blocked,
     };
   })),
@@ -628,7 +672,7 @@ const calibrationsRouter = t.router({
       });
       if (!calibration) throw refusals.notFound();
       if (!["activating", "active"].includes(calibration.session.status)) {
-        throw new AppError("calibration_ended", "This calibration call has ended.", 409);
+        throw calibrationRefusals.ended();
       }
       const fields = { question: input.question || null, reply: input.reply, rating: input.rating };
       await db.twinCalibrationRating.upsert({
@@ -638,6 +682,8 @@ const calibrationsRouter = t.router({
       });
       return { ok: true };
     }),
+
+  cards: cardsRouter,
 });
 
 /** "Voice and avatar" on Twin's brain: photo (avatar), reference video, cloned voice. */

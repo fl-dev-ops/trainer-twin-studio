@@ -68,17 +68,27 @@ export function TwinCalibrationOverviewPage({ id, data }: { id: string; data: Tw
 
         {/* Calibrations List section matching reference cal-list */}
         <div className="mt-10">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
               <h2 className="m-0 text-section-title font-semibold leading-6 tracking-title">Calibrations</h2>
               <p className="mt-1 text-sm text-muted-foreground">Conversations you’ve had with this twin</p>
             </div>
-            <Link
-              href={dashRoute(`/twin/${id}/calibrate`)}
-              className="inline-flex h-9 shrink-0 items-center rounded-full bg-(--brand) px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover outline-none focus-visible:ring-2 focus-visible:ring-(--brand) focus-visible:ring-offset-2"
-            >
-              Calibrate now
-            </Link>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {data.cardsOn ? (
+                <Link
+                  href={dashRoute(`/twin/${id}/calibrate/cards`)}
+                  className="inline-flex h-9 shrink-0 items-center rounded-full bg-button-secondary px-4 text-sm font-medium transition-colors hover:bg-button-secondary/85 outline-none focus-visible:ring-2 focus-visible:ring-(--brand) focus-visible:ring-offset-2"
+                >
+                  Check 10 answers
+                </Link>
+              ) : null}
+              <Link
+                href={dashRoute(`/twin/${id}/calibrate`)}
+                className="inline-flex h-9 shrink-0 items-center rounded-full bg-(--brand) px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover outline-none focus-visible:ring-2 focus-visible:ring-(--brand) focus-visible:ring-offset-2"
+              >
+                Calibrate now
+              </Link>
+            </div>
           </div>
 
           <div className="mt-4 flex flex-col overflow-hidden rounded-tt-lg border border-(--card-border) bg-card p-0 shadow-card">
@@ -106,6 +116,36 @@ export function TwinCalibrationOverviewPage({ id, data }: { id: string; data: Tw
             ))}
           </div>
         </div>
+
+        {data.cards.length ? (
+          <section className="mt-10" aria-labelledby="cards-title">
+            <h2 id="cards-title" className="m-0 text-section-title font-semibold leading-6 tracking-title">Question rounds</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Answers you marked one by one, kept apart from your calls</p>
+            <div className="mt-4 flex flex-col overflow-hidden rounded-tt-lg border border-(--card-border) bg-card p-0 shadow-card">
+              {data.cards.map((run, idx) => (
+                <Link
+                  key={run.id}
+                  href={dashRoute(`/twin/${id}/calibration/cards/${run.id}`)}
+                  className={cn(
+                    "flex items-center justify-between p-4 px-5 text-left transition-colors hover:bg-(--sidebar) outline-none focus-visible:bg-(--sidebar)",
+                    idx > 0 && "border-t border-(--border)"
+                  )}
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-sm font-semibold text-(--foreground)">{run.title}</span>
+                    <span className="text-body-s text-muted-foreground">
+                      <SessionTime iso={run.at} />
+                      {` · ${run.marked - run.off} of ${run.marked} sounded like you`}
+                      {run.complete ? "" : ` · ${run.marked} of ${run.total} marked`}
+                      {run.test ? " · team test" : ""}
+                    </span>
+                  </div>
+                  <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
       </div>
     </div>

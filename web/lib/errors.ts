@@ -49,6 +49,7 @@ const trpcCodes: Record<number, TRPCError["code"]> = {
   409: "CONFLICT",
   422: "UNPROCESSABLE_CONTENT",
   429: "TOO_MANY_REQUESTS",
+  502: "BAD_GATEWAY",
 };
 
 /** A refusal as a tRPC error (the refusal stays its cause, so the formatter can add `data.code`). */

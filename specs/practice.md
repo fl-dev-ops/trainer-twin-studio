@@ -62,7 +62,9 @@
    abandoned. If setting up the new call then fails, it is `failed` and uncharged; the call it replaced stays ended.
    A call that a newer start ended while it was still being set up never becomes live (`call_replaced`).
    Twin calls don't resume: every start is a new call (the agent's short LiveKit reconnect is not a resume).
-6. **Twin calls are voice only** (`voice_only`).
+6. **Twin calls are voice only** (`voice_only`), except a studio member's visit to a cards calibration (rule 16b), which
+   the twin answers in chat. A visit needs its run: Start on its own can't make one, and the DB refuses a text twin
+   session without it. It spends no minutes; a paused org still starts none (`org_paused`).
 7. **During the call** the voice agent ends it at the allowance (the deadline). Every 5 minutes the platform ends, as
    `abandoned`, any call still live 2 minutes after its deadline (agent crashed, tab closed), charging it up to its
    allowance and voiding its runtime token; a call with no allowance (a free studio call) after 3 hours; a call stuck
@@ -100,6 +102,32 @@
     call's calibration answers `not_found`. Lists show at most the 100 newest.
 16. **"Feels off"** means the same thing everywhere: one rule in `web/lib/twin/stats.ts` (case-insensitive,
     punctuation ignored, "feel off" too), matched by the chat brain's own copy (a test checks they agree).
+
+16a. **A calibration run** is one exercise, whatever the way of calibrating (its method: `voice` or `cards`). It keeps the
+    twin's answers and a person's verdict on each. Both methods follow the same rules:
+    - An answer's reply is the server's own record of it, never text sent by a page. It is saved once and never changes.
+    - An answer keeps exactly what gave it: the twin, persona and skill versions its session started with.
+    - A verdict is "like" or "off". Only "off" has reasons and a correction. It is fixed once its run is complete.
+    - The org admin's runs are the coach's; a team member's are tests. Which one is saved with the run.
+    - Voice and cards results are never added together: a call's unmarked replies count as good, a card has to be marked.
+16b. **Cards** (orgs with `calibrationCards` on; otherwise `not_found`). Ten questions from the skills the twin uses now, each
+    asked in a conversation of its own.
+    - Fewer than ten questions starts nothing and ends no live call (`calibration_no_questions`).
+    - One open run per person per twin: coming back, or a second tab, continues it. It outlives its visits.
+    - Asking needs the person's own live visit (`calibration_ended` after). An answered card gives the same answer again;
+      while another request is asking it, `calibration_busy`. A reply that fails or is cut off saves nothing
+      (`calibration_twin_failed`) and can be asked again.
+    - A card is marked once answered (`calibration_unanswered` before), by the run's creator only. "Off" needs at least one
+      reason (`invalid_input`); the correction is optional. Marking the last card completes the run, after which a
+      different mark is refused (`calibration_complete`) and the same one changes nothing.
+    - Questions about a skill as it was before it was republished are not asked. A deleted visit takes its answers with it;
+      the round then counts as unfinished.
+    - The chat service must confirm the card's own conversation; otherwise nothing is saved (`calibration_twin_failed`).
+    - A visit has no transcript, learner report, learner memory or rule 14 score.
+16c. **Voice.** After rule 14's score, the call's marked replies are saved as its run, once, matched to the recorded turns.
+    A mark that fits no recorded turn, or could be on more than one, is left out, never saved from the page's text; nothing is assumed about unmarked
+    replies. What the person said after "Feels off" is the correction; later answers in that call are marked as
+    following a correction. Failing to save the run changes neither the call's end nor its score.
 
 ## Role plays
 
@@ -157,8 +185,8 @@
   minutes starting).
 - No person has two live calls in one org.
 - Every ended call that spent seconds has exactly one usage row; `failed` and `revoked` calls have none.
-- Every calibration belongs to a twin call of its creator. Every calibration created under rule 12 (from 15 Nov 2026)
-  whose call ended (`completed` or `abandoned`) more than an hour ago is scored; older ones may stay unscored.
+- Every calibration belongs to a twin call of its creator. Every voice calibration created under rule 12 (from 15 Nov
+  2026) whose call ended (`completed` or `abandoned`) more than an hour ago is scored; older ones may stay unscored.
 - Every call that ended (`completed`/`abandoned`) more than an hour and less than a day ago has had its end work
   started.
 - Assignments: see [People Checks](people.md#checks-must-always-hold-webscriptscheck-org-peoplets).
@@ -180,9 +208,14 @@ Same columns as [People](people.md#refusals). **Where**: PG page loader (`/t/`, 
 | `credits_short` | 403 | You need at least 5 minutes to start a call; you have {n}. Ask your trainer for more. | Learner balance 1–4 minutes | PG, ST |
 | `org_credits_out` | 403 | Your organization has no credits left. Contact TrainerTwin to add more. | Studio on a billed org, org balance under 1 minute | PG, ST |
 | `org_credits_short` | 403 | Your organization needs at least 5 credits to start a call; it has {n}. Contact TrainerTwin to add more. | Studio on a billed org, 1–4 minutes | PG, ST |
-| `calibration_ended` | 409 | This calibration call has ended. | Rating after the call ended | T (`calibrations.rate`) |
+| `calibration_ended` | 409 | This calibration call has ended. | Rating after the call ended, or asking a card after its visit ended | T (`calibrations.rate`, `calibrations.cards.ask`) |
+| `calibration_complete` | 409 | This calibration is complete; its marks can't change. | A different mark on a complete run | T (`calibrations.cards.mark`) |
+| `calibration_busy` | 409 | Your twin is already answering this question. Try again in a moment. | Another request is asking the card | T (`calibrations.cards.ask`) |
+| `calibration_unanswered` | 409 | Ask your twin this question before marking it. | Marking a card with no answer | T (`calibrations.cards.mark`) |
+| `calibration_no_questions` | 409 | We couldn't prepare 10 questions from this twin's skills. Try again, or check its skills. | Fewer than ten questions | T (`calibrations.cards.start`) |
+| `calibration_twin_failed` | 502 | Your twin couldn't answer. Try again. | The chat service failed, timed out or cut the reply off | T (`calibrations.cards.ask`) |
 | `call_replaced` | 409 | This call was replaced by one you started elsewhere. | A newer start ended this call while it was being set up | ST |
-| `voice_only` | 400 | Twin calls are voice only. | A twin call in another mode | ST |
+| `voice_only` | 400 | Twin calls are voice only. | A twin call in another mode (cards visits excepted) | ST |
 | `roleplay_not_assigned` | 403 | This role play isn't assigned to you. | A link of another account (studio members included) | PG, ST |
 | `roleplay_access_removed` | 403 | Your access to this role play was removed. Ask your trainer. | Link cancelled or expired | PG, ST |
 | `mode_not_allowed` | 400 | This role play can't be started as {mode}. | Mode outside the deployment's allowed modes, or a learner not calling by voice | ST |
