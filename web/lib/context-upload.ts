@@ -28,6 +28,8 @@ export type BeforeSettings = {
   uploadInstruction: string;
   /** A role play's call length in minutes: the call ends (with the client's goodbye) at this point. Null: no limit. */
   callMinutes?: number | null;
+  /** Role play only: email the learner their report (summary, score, rubric, goals) when it's ready. Off by default. */
+  autoShareReport?: boolean;
   /** Scenario-wide clip. Omitted keeps a legacy intro, null explicitly turns it off. */
   introVideoUrl?: string | null;
 };
@@ -178,6 +180,7 @@ export function beforeSettings(data: unknown, kind?: string | null): BeforeSetti
     preUpload: settings?.preUpload === true,
     preUploadRequired: settings?.preUpload === true && settings?.preUploadRequired === true,
     duringUpload: settings?.duringUpload === true,
+    autoShareReport: settings?.autoShareReport === true,
     uploadTitle: text(settings?.uploadTitle),
     uploadInstruction: text(settings?.uploadInstruction),
     callMinutes: typeof settings?.callMinutes === "number" && Number.isInteger(settings.callMinutes) && settings.callMinutes >= 1 && settings.callMinutes <= 60 ? settings.callMinutes : null,
