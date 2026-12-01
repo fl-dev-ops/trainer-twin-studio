@@ -3,7 +3,7 @@
  * Self-contained: summary, overall score, scoring rubric and learner goals. No transcript or recording.
  */
 import { renderEmailLayout } from "./layout";
-import { detailsText, emailDetails, emailNote, emailParagraph, type EmailDetail } from "./components";
+import { detailsText, emailButton, emailDetails, emailNote, emailParagraph, type EmailDetail } from "./components";
 
 export type ReportRubricRow = { criterion: string; points: number; maxPoints: number };
 export type ReportGoalRow = { goal: string; status: "met" | "partly" | "not_met" };
@@ -18,6 +18,8 @@ export type RoleplayReportEmailArgs = {
   focusNextTime?: string | null;
   rubric: ReportRubricRow[];
   goals: ReportGoalRow[];
+  /** Link to the learner's full report page (summary, scores, rubric, goals, transcript and recording). */
+  reportUrl?: string | null;
   idempotencyKey?: string;
 };
 
@@ -43,7 +45,8 @@ export function roleplayReportEmail(args: RoleplayReportEmailArgs) {
       + (scoreRows.length ? emailDetails(scoreRows) : "")
       + (args.focusNextTime ? emailNote(`Biggest opportunity: ${args.focusNextTime}`) : "")
       + (rubricRows.length ? `<p style="margin:24px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;color:#18181b;">Scoring rubric</p>${emailDetails(rubricRows)}` : "")
-      + (goalRows.length ? `<p style="margin:24px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;color:#18181b;">Your goals</p>${emailDetails(goalRows)}` : ""),
+      + (goalRows.length ? `<p style="margin:24px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:600;color:#18181b;">Your goals</p>${emailDetails(goalRows)}` : "")
+      + (args.reportUrl ? emailButton("View full report", args.reportUrl) : ""),
   });
 
   const textParts = [
@@ -56,6 +59,7 @@ export function roleplayReportEmail(args: RoleplayReportEmailArgs) {
     ...(args.focusNextTime ? ["", `Biggest opportunity: ${args.focusNextTime}`] : []),
     ...(rubricRows.length ? ["", "Scoring rubric", detailsText(rubricRows)] : []),
     ...(goalRows.length ? ["", "Your goals", detailsText(goalRows)] : []),
+    ...(args.reportUrl ? ["", `View full report: ${args.reportUrl}`] : []),
   ];
 
   return { subject, html, text: textParts.join("\n") };

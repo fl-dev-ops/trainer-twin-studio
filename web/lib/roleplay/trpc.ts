@@ -19,7 +19,8 @@ import { updateRoleplay } from "@/lib/roleplay/manage";
 import { type RoleplayBrief, roleplayBriefSchema, stageOf } from "@/lib/roleplay/brief";
 import { type RoleplayReport } from "@/lib/roleplay/session-report";
 import { publishRoleplayBrief, ROLEPLAY_SOURCE, saveRoleplay, ScenarioIngestError } from "@/lib/scenario-ingest";
-import { studioProcedure, t } from "@/lib/trpc";
+import { protectedProcedure, studioProcedure, t } from "@/lib/trpc";
+import { resolveSessionUser, visibleSessions } from "@/lib/session-user";
 import { avatarPhotoUrl } from "@/lib/twin/avatar";
 import { durationSeconds, transcriptTurns } from "@/lib/twin/stats";
 import { toolSettings, toolSettingsInput } from "@/lib/agent-tools";
@@ -584,6 +585,35 @@ const builderRouter = t.router({
     }),
 });
 
+/** The one-session read's select: list fields plus persona, transcript, snapshot and recording. */
+const sessionGetSelect = {
+  ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, evidence: true, videoEgressId: true,
+  agent: { select: { id: true, slug: true, version: true, primarySkillId: true, name: true, data: true, persona: { select: personaSelect } } },
+} as const;
+type SessionGetRow = Prisma.InterviewSessionGetPayload<{ select: typeof sessionGetSelect }>;
+
+/** One session's full payload (learner, client, report, transcript, recording), shared by the studio and learner reads. */
+async function roleplaySessionPayload(row: SessionGetRow, orgId: string) {
+  const snapshot = asRecord(row.compiledSnapshot);
+  const savedData = asRecord(snapshot.agent).data;
+  if (row.skillPinsVersion != null && !savedData) throw skillRefusals.unavailable();
+  // Who played this session: the persona it recorded (a role play picks one per call), as it was then.
+  const played = row.personaSlug === row.agent.persona.slug ? row.agent.persona : await db.persona.findFirst({
+    where: { slug: row.personaSlug, OR: [{ orgId }, { orgId: null }] },
+    orderBy: { orgId: { sort: "asc", nulls: "last" } },
+    select: personaSelect,
+  }) ?? row.agent.persona;
+  const savedPersona = asRecord(snapshot.persona).data;
+  const evidence = asRecord(row.evidence);
+  return {
+    ...sessionItem(row),
+    hasVideo: Boolean(row.videoEgressId || evidence.videoS3Key || evidence.videoUrl),
+    client: clientOf(savedPersona ? { ...played, data: savedPersona as Prisma.JsonValue } : played),
+    report: roleplayReport(row.report),
+    turns: transcriptTurns(row.transcript).map((turn) => ({ who: turn.who === "learner" ? ("learner" as const) : ("client" as const), text: turn.text })),
+  };
+}
+
 const sessionsRouter = t.router({
   /** Practice sessions on the org's role plays, newest first. */
   list: studioProcedure.query(async ({ ctx }) => {
@@ -598,31 +628,29 @@ const sessionsRouter = t.router({
     return rows.map((row) => ({ ...sessionItem(row), persona: names.get(row.personaSlug) ?? null, ...(builderIds.has(row.agentId) && !legacyReport(row.report) ? {} : { href: dashRoute(`/sessions/${row.id}`) }) }));
   }),
 
-  /** One session: learner, client, report (goals, rubric, notes) and transcript. */
+  /** One session: learner, client, report (goals, rubric, notes) and transcript. Studio members. */
   get: studioProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ ctx, input }) => {
     const row = await db.interviewSession.findFirst({
       where: roleplaySessions(ctx.user.orgId, { id: input.id }),
-      select: { ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, evidence: true, videoEgressId: true, agent: { select: { id: true, slug: true, version: true, primarySkillId: true, name: true, data: true, persona: { select: personaSelect } } } },
+      select: sessionGetSelect,
     });
     if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
-    const snapshot = asRecord(row.compiledSnapshot);
-    const savedData = asRecord(snapshot.agent).data;
-    if (row.skillPinsVersion != null && !savedData) throw skillRefusals.unavailable();
-    // Who played this session: the persona it recorded (a role play picks one per call), as it was then.
-    const played = row.personaSlug === row.agent.persona.slug ? row.agent.persona : await db.persona.findFirst({
-      where: { slug: row.personaSlug, OR: [{ orgId: ctx.user.orgId }, { orgId: null }] },
-      orderBy: { orgId: { sort: "asc", nulls: "last" } },
-      select: personaSelect,
-    }) ?? row.agent.persona;
-    const savedPersona = asRecord(snapshot.persona).data;
-    const evidence = asRecord(row.evidence);
-    return {
-      ...sessionItem(row),
-      hasVideo: Boolean(row.videoEgressId || evidence.videoS3Key || evidence.videoUrl),
-      client: clientOf(savedPersona ? { ...played, data: savedPersona as Prisma.JsonValue } : played),
-      report: roleplayReport(row.report),
-      turns: transcriptTurns(row.transcript).map((turn) => ({ who: turn.who === "learner" ? ("learner" as const) : ("client" as const), text: turn.text })),
-    };
+    return roleplaySessionPayload(row, ctx.user.orgId);
+  }),
+
+  /** The same report for the learner who ran it (their own session only); used by the shared-report page. */
+  getForLearner: protectedProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ input }) => {
+    const { org, user } = await resolveSessionUser();
+    if (!org || !user) throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in to see this report" });
+    const visible = await visibleSessions(org.id, user.id);
+    if (!visible) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
+    const row = await db.interviewSession.findFirst({
+      // The role-play scope, narrowed to this learner's own sessions (studio members see any, as in `get`).
+      where: { ...roleplaySessions(org.id, { id: input.id }), ...(visible.userId ? { userId: visible.userId } : {}) },
+      select: sessionGetSelect,
+    });
+    if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
+    return roleplaySessionPayload(row, org.id);
   }),
 
   /** Report state only, for quiet polling while a report is being made. */

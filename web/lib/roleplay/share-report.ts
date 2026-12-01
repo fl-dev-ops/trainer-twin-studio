@@ -1,6 +1,7 @@
 import { beforeSettings } from "@/lib/context-upload";
 import { db } from "@/lib/db";
 import { sendRoleplayReportEmail } from "@/lib/email";
+import { orgHomeUrl } from "@/lib/invite/links";
 import type { RoleplayReport } from "@/lib/roleplay/session-report";
 import { isSessionReport } from "@/lib/session-report";
 
@@ -23,6 +24,7 @@ export async function shareRoleplayReportIfEnabled(sessionId: string): Promise<{
       reportStatus: true,
       user: { select: { name: true, email: true } },
       agent: { select: { name: true, data: true } },
+      organization: { select: { slug: true } },
     },
   });
   if (!session?.user?.email) return { outcome: "no-learner" };
@@ -32,6 +34,8 @@ export async function shareRoleplayReportIfEnabled(sessionId: string): Promise<{
   }
 
   const report = session.report as RoleplayReport;
+  // <org>.<base>/r/<sessionId>: the learner opens their full report (transcript and recording) signed in as themselves.
+  const reportUrl = session.organization?.slug ? `${orgHomeUrl(session.organization.slug).replace(/\/+$/, "")}/r/${sessionId}` : null;
   const result = await sendRoleplayReportEmail({
     to: session.user.email,
     learnerName: session.user.name?.trim() || "there",
@@ -41,6 +45,7 @@ export async function shareRoleplayReportIfEnabled(sessionId: string): Promise<{
     focusNextTime: report.focusNextTime ?? null,
     rubric: (report.rubricScores ?? []).map((row) => ({ criterion: row.criterion, points: row.points, maxPoints: row.maxPoints })),
     goals: (report.goalResults ?? []).map((row) => ({ goal: row.goal, status: row.status })),
+    reportUrl,
     idempotencyKey: `roleplay-report:${sessionId}`,
   });
   return { outcome: result.success ? "sent" : "send-failed" };
