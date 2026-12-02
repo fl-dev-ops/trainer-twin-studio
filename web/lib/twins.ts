@@ -94,7 +94,11 @@ export async function resolveTwinCatalog(orgId: string, personaId: string, clien
   return { catalog, pins };
 }
 
-export async function sessionTwinPlaybooks(orgId: string, runtime: NonNullable<Awaited<ReturnType<typeof loadSessionSkills>>>) {
+type SessionSkills = NonNullable<Awaited<ReturnType<typeof loadSessionSkills>>>;
+
+export async function sessionTwinPlaybooks(orgId: string, runtime: Pick<SessionSkills, "personaId" | "catalog"> & {
+  pins: { alias: string; version: Pick<SessionSkills["pins"][number]["version"], "skillText" | "manifest"> }[];
+}) {
   const legacyEntries = runtime.catalog.filter((entry) => !entry.skillVersionId);
   const legacy = legacyEntries.length ? await twinPlaybooks(orgId, runtime.personaId, legacyEntries) : [];
   const legacyBySlug = new Map(legacy.map((playbook) => [playbook.slug, playbook]));

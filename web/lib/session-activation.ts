@@ -26,6 +26,8 @@ export type StartSessionInput = {
   holdOpening?: boolean;
   /** A studio member calibrating a twin: the call's calibration is created with it (specs/practice.md rule 12). */
   calibrate?: boolean;
+  /** A text visit to this cards calibration run (server only; POST /api/sessions never sets it). */
+  calibrationRunId?: string;
   /** A studio member trying a role play with several personas: the persona to play (slug); omitted = random. */
   persona?: string;
 };

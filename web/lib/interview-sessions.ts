@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { pausedReason } from "@/lib/billing/paused";
 import { db, withLock } from "@/lib/db";
 import { AppError, refusals } from "@/lib/errors";
 import { practicePerson, practiceRefusals, startAllowance } from "@/lib/practice";
@@ -241,6 +242,8 @@ export async function activateSession(input: {
   idempotencyKey?: string;
   /** A studio member calibrating a twin (specs/practice.md rule 12). */
   calibrate?: boolean;
+  /** A text visit to this cards run (lib/calibration/methods/cards.ts, never a request field): the twin answers in chat. */
+  calibrationRunId?: string;
   /** A studio member trying a role play: one of its active personas (slug) instead of a random pick. */
   persona?: string;
 }) {
@@ -305,7 +308,8 @@ export async function activateSession(input: {
   // Calibrating a role play or another agent (rule 12).
   if (input.calibrate && !twin) throw refusals.notFound();
   // All twin sessions go through LiveKit (also enforced by a DB trigger); the agent cuts metered calls at the deadline.
-  if (twin && mode !== "voice") throw practiceRefusals.voiceOnly();
+  // Except a visit to a cards calibration, which asks the twin in chat (rule 6).
+  if (twin && mode !== "voice" && !(input.calibrate && input.calibrationRunId && mode === "chat")) throw practiceRefusals.voiceOnly();
   let existing = await db.interviewSession.findUnique({ where: { activationKey } });
   if (existing && (existing.orgId !== input.orgId || existing.userId !== input.userId || existing.agentId !== agentId)) {
     throw refusals.notFound();
@@ -441,6 +445,9 @@ export async function activateSession(input: {
     const allowance = mode === "voice" ? await startAllowance(input.orgId, current, tx) : { allowedSeconds: null, chargesOrg: false };
     // A role play with a call length ends there (the voice agent says the client's goodbye first), within the minutes.
     const callMinutes = eligibleAgent.kind === "ROLEPLAY" && mode === "voice" ? beforeSettings(coherentConfig?.agent.data ?? eligibleAgent.data).callMinutes : null;
+    // A cards visit spends no minutes, but a paused org starts nothing (rule 4).
+    const pausedVisit = input.calibrationRunId ? await pausedReason(input.orgId, "studio", tx) : null;
+    if (pausedVisit) throw practiceRefusals.orgPaused(pausedVisit);
     const { chargesOrg } = allowance;
     const allowedSeconds = callMinutes ? Math.min(allowance.allowedSeconds ?? Infinity, callMinutes * 60) : allowance.allowedSeconds;
     const created = await tx.interviewSession.create({
@@ -478,7 +485,7 @@ export async function activateSession(input: {
     }
     // The calibration with its call, before the chat brain first reads it (it remembers the answer for the call).
     const calibration = input.calibrate
-      ? await tx.twinCalibration.create({ data: { sessionId: created.id, createdByUserId: input.userId }, select: { id: true } })
+      ? await tx.twinCalibration.create({ data: { sessionId: created.id, createdByUserId: input.userId, runId: input.calibrationRunId }, select: { id: true } })
       : null;
     return {
       calibrationId: calibration?.id ?? null,

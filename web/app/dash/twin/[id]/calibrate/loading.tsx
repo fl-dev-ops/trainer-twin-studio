@@ -1,6 +1,6 @@
-import { LoadingCalibrationCall } from "@/components/page-skeletons";
+import { LoadingCalibrationReview } from "@/components/page-skeletons";
 
-/** A twin calibration call (full screen). */
+/** Calibrate: packs of questions. */
 export default function Loading() {
-  return <LoadingCalibrationCall />;
+  return <LoadingCalibrationReview />;
 }

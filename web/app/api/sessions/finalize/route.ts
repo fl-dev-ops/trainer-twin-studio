@@ -49,18 +49,23 @@ export async function POST(request: Request) {
 
   const existing = await db.interviewSession.findFirst({
     where: { id: String(body.sessionId), orgId: org.id, userId: user.id, deletedAt: null },
-    select: { id: true },
+    select: { id: true, mode: true, twinCalibration: { select: { id: true } } },
   });
   if (!existing) return errorResponse(refusals.notFound());
 
+  // A cards visit has no transcript or learner memory: its answers are saved as given (specs/practice.md rule 16b).
+  const cardsVisit = existing.mode === "chat" && existing.twinCalibration !== null;
+
   const finalized = await closeInterviewSession(existing.id, requestedStatus, {
-    transcript: transcript as Prisma.InputJsonValue | undefined,
+    transcript: cardsVisit ? undefined : transcript as Prisma.InputJsonValue | undefined,
   });
   if (!finalized) return errorResponse(refusals.notFound());
 
   const effectiveTranscript = finalized.transcript as
     | Array<{ speaker?: string; role?: string; text?: string }>
     | undefined;
+
+  if (cardsVisit) return NextResponse.json({ ok: true });
 
   // Learner memory after the reply (the page may be closing): nothing waits on it.
   after(async () => {
