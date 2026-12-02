@@ -36,6 +36,7 @@ import { calibrationRefusals } from "@/lib/calibration/runs";
 import { shownScore, twinScore } from "@/lib/calibration/score";
 import { MAX_CORRECTION_CHARS } from "@/lib/calibration/verdicts";
 import { cardsReview, cardsRuns, openPack } from "@/lib/calibration/views";
+import { addRule, editRule, listRules, removeRule, suggestRules } from "@/lib/twin/playbook-rules";
 import { rawScore, type CalibrationScore } from "@/lib/twin/calibration-score";
 import { sessionEvidence } from "@/lib/twin/evidence";
 import { updateTwin } from "@/lib/twin/manage";
@@ -821,6 +822,35 @@ const botsRouter = t.router({
   })),
 });
 
+/** Do's & Don'ts (lib/twin/playbook-rules.ts): one list per skill, shown on the twin's Configure page. */
+const ruleText = z.string().min(1).max(2000);
+const dosDontsRouter = t.router({
+  /** As kept: never picks anything. */
+  list: studioProcedure.input(slugInput).query(async ({ ctx, input }) => {
+    const found = await findTwinAgent(ctx.user.orgId, input.slug);
+    return listRules({ orgId: ctx.user.orgId, twinId: found.id });
+  }),
+  /** "Suggest from playbook": adds the skill's main rules not in the list yet. */
+  suggest: studioProcedure
+    .input(z.object({ slug: slugInput.shape.slug, skillAgentId: z.string().min(1).max(100) }))
+    .mutation(async ({ ctx, input }) => {
+      const found = await findTwinAgent(ctx.user.orgId, input.slug);
+      return suggestRules({ orgId: ctx.user.orgId, userId: ctx.user.id, twinId: found.id, skillAgentId: input.skillAgentId });
+    }),
+  add: studioProcedure
+    .input(z.object({ slug: slugInput.shape.slug, skillAgentId: z.string().min(1).max(100), kind: z.enum(["do", "dont"]), text: ruleText }))
+    .mutation(async ({ ctx, input }) => {
+      const found = await findTwinAgent(ctx.user.orgId, input.slug);
+      return addRule({ orgId: ctx.user.orgId, userId: ctx.user.id, twinId: found.id, skillAgentId: input.skillAgentId, kind: input.kind, text: input.text });
+    }),
+  edit: studioProcedure
+    .input(z.object({ id: z.string().min(1).max(100), text: ruleText }))
+    .mutation(({ ctx, input }) => editRule({ orgId: ctx.user.orgId, userId: ctx.user.id, ...input })),
+  remove: studioProcedure
+    .input(z.object({ id: z.string().min(1).max(100), restore: z.boolean().optional() }))
+    .mutation(({ ctx, input }) => removeRule({ orgId: ctx.user.orgId, userId: ctx.user.id, ...input })),
+});
+
 export const twinRouter = t.router({
   /** Who is talking to us over /api/twin. */
   me: studioProcedure.query(({ ctx }) => ctx.user),
@@ -829,6 +859,7 @@ export const twinRouter = t.router({
   sessions: sessionsRouter,
   users: usersRouter,
   calibrations: calibrationsRouter,
+  dosDonts: dosDontsRouter,
   avatar: avatarRouter,
   bots: botsRouter,
 });

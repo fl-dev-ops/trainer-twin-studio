@@ -78,6 +78,7 @@ model Agent {
   twinShareLinks  TwinShareLink[]
   calibrationRuns CalibrationRun[]
   calibrationQuestions CalibrationQuestion[]
+  playbookRules  PlaybookRule[]
   primarySkillId  String?
   primarySkill    Skill?             @relation(fields: [primarySkillId, orgId], references: [id, orgId], onDelete: Restrict, onUpdate: Restrict)
 
@@ -551,6 +552,7 @@ model User {
   issueReports       IssueReport[]
   twinAssignments    TwinAssignment[]
   copilotSessions    CopilotSession[]
+  playbookRules      PlaybookRule[]
 
   @@unique([email])
   @@map("user")
@@ -1486,4 +1488,26 @@ model AgentPersona {
   @@id([agentId, personaId])
   @@unique([agentId, position])
   @@index([personaId])
+}
+
+/// Do's & Don'ts: a skill's main rules, from its playbook or added by the studio (lib/twin/playbook-rules.ts). One list
+/// per skill (topic), shared by its twins. The twin doesn't read these yet.
+model PlaybookRule {
+  id             String    @id @default(cuid())
+  orgId          String
+  skillAgentId   String // the skill (topic): its skill twin, whose playbook the rule is from (trigger: same org)
+  kind           String // do | dont (CHECK)
+  position       Int // order within its skill and kind (>= 0, CHECK)
+  text           String // as shown now (1–500 characters, CHECK)
+  originalText   String? // the playbook's sentence, word for word; null for a line someone added (CHECK)
+  source         String // playbook | edited | added (CHECK)
+  editedByUserId String? // who last changed it
+  removedAt      DateTime? // hidden from the list; kept, so it can be restored and isn't suggested again
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  skillAgent Agent @relation(fields: [skillAgentId], references: [id], onDelete: Cascade)
+  editedBy   User? @relation(fields: [editedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([skillAgentId, kind, position])
 }
