@@ -23,6 +23,7 @@ import { AccessUntil } from "@/components/twin/access-until";
 import { TWIN_UPLOAD_TITLE_DEFAULT } from "@/lib/context-upload";
 import { dashRoute } from "@/lib/routes";
 import { SupportingSkillsEditor } from "@/components/agents/supporting-skills-editor";
+import { TwinDosDonts } from "@/components/twin/twin-dos-donts";
 
 type LearnerAssign = TwinOutputs["assignments"]["list"][number];
 
@@ -66,7 +67,7 @@ export function TwinEditPage({
   twin: Pick<TwinOutputs["agents"]["get"], "slug" | "name" | "description" | "settings" | "allSkills" | "supportingSkills" | "skillChoices">;
   learners: LearnerAssign[];
   /** /edit opens on General, /assign on Learners. */
-  defaultTab?: "general" | "conversation" | "learners";
+  defaultTab?: "general" | "conversation" | "dos-donts" | "learners";
 }) {
   const id = twin.slug;
   const refresh = useRefresh();
@@ -210,6 +211,7 @@ export function TwinEditPage({
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="conversation">Conversation</TabsTrigger>
           {twin.allSkills ? <TabsTrigger value="skills">Skills</TabsTrigger> : null}
+          <TabsTrigger value="dos-donts">Do&apos;s &amp; Don&apos;ts</TabsTrigger>
           <TabsTrigger value="learners">
             Learners
             <span className="text-muted-foreground tabular-nums">· {assigned.length}</span>
@@ -310,6 +312,10 @@ export function TwinEditPage({
           />
         </TabsContent>
       ) : null}
+      <TabsContent value="dos-donts">
+        <TwinDosDonts slug={id} />
+      </TabsContent>
+
       <TabsContent value="learners">
       <div id="assign">
         <PageSection title="Learners" description={`${assigned.length} assigned. Credits are each learner’s own, shared across twins and role plays.`}
