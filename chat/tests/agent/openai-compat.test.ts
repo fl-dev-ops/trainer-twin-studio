@@ -246,3 +246,156 @@ test("forwards valid thinking-budget headers unchanged", async () => {
     assert.equal(sentAttributes?.thinkingBudget, budget);
   }
 });
+
+type CompletionRequest = {
+  conversation?: string | null;
+  mode?: "chat" | "voice" | null;
+  service?: boolean;
+  session?: boolean;
+  toolResult?: boolean;
+};
+type StudioSession = {
+  anonymous?: boolean;
+  calibration?: boolean;
+};
+type CompletionReply = { status: number; body: string; conversationId: string | null };
+
+async function withCalibrationTransport(
+  { anonymous = false, calibration = true }: StudioSession,
+  run: (send: (input?: CompletionRequest) => Promise<CompletionReply>, observed: {
+    visit: string;
+    studioCalls: { action: string; sessionId: string }[];
+    addresses: string[];
+    turns: { message: string; attributes: Record<string, string> }[];
+  }) => Promise<void>,
+) {
+  const visit = crypto.randomUUID();
+  const studioCalls: { action: string; sessionId: string }[] = [];
+  const addresses: string[] = [];
+  const turns: { message: string; attributes: Record<string, string> }[] = [];
+  const pending: Promise<unknown>[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input: string | URL | Request, init?: RequestInit) => {
+    const payload = JSON.parse(String(init?.body)) as { action: string; sessionId: string };
+    studioCalls.push({ action: payload.action, sessionId: payload.sessionId });
+    switch (payload.action) {
+      case "authorizeRuntimeSession":
+        return Response.json({ valid: true, anonymous });
+      case "getSessionContext":
+        return Response.json({ agent: { kind: "TWIN", slug: "coach", data: { source: "twin" } } });
+      case "isCalibrationSession":
+        return Response.json({ calibration });
+      case "recordTurnEvidence":
+        return Response.json({ saved: true });
+      default:
+        throw new Error(`Unexpected studio action: ${payload.action}`);
+    }
+  };
+  const transport = {
+    waitUntil: (work: Promise<unknown>) => { pending.push(work); },
+    from: (address: string) => {
+      addresses.push(address);
+      return {
+        cancel: async () => {},
+        send: async (message: string, { auth }: { auth: { attributes: Record<string, string> } }) => {
+          turns.push({ message, attributes: auth.attributes });
+          return { deliveryId: "stub-reply", stream: async function* () {
+            yield { type: "turn.started", data: { turnId: "stub-turn" } };
+            yield { type: "content.delta", data: { partId: "stub-part", kind: "text", delta: "Ask about their timing first." } };
+            yield { type: "delivery.settled", data: { deliveryId: "stub-reply", outcome: "completed" } };
+          } };
+        },
+      };
+    },
+  };
+  const send = async ({ conversation = "card-a", mode = "chat", service = true, session = true, toolResult = false }: CompletionRequest = {}) => {
+    const response: Response = await handler(new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-trainertwin-agent-slug": "coach",
+        ...(service ? { authorization: `Basic ${Buffer.from("org-test:test-secret").toString("base64")}` } : {}),
+        ...(session ? { "x-trainertwin-session-id": visit } : {}),
+        ...(anonymous ? { "x-trainertwin-runtime-token": "runtime-secret" } : {}),
+        ...(mode === null ? {} : { "x-trainertwin-mode": mode }),
+        ...(conversation === null ? {} : { "x-trainertwin-conversation-id": conversation }),
+      },
+      body: JSON.stringify({ messages: [toolResult
+        ? { role: "tool", name: "open_pdf", content: '{"status":"ok"}' }
+        : { role: "user", content: "How should I follow up?" }] }),
+    }), transport);
+    const body = await response.text();
+    await Promise.all(pending.splice(0));
+    return { status: response.status, body, conversationId: response.headers.get("x-trainertwin-conversation-id") };
+  };
+  try {
+    await run(send, { visit, studioCalls, addresses, turns });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test("calibration conversation IDs are echoed and isolate history while keeping the visit session for context", async () => {
+  await withCalibrationTransport({}, async (send, { visit, studioCalls, addresses, turns }) => {
+    for (const conversation of ["card-a_1", "card-b_2", "card-a_1"]) {
+      const { status, body, conversationId } = await send({ conversation });
+      assert.equal(status, 200);
+      assert.match(body, /Ask about their timing first\./);
+      assert.equal(conversationId, conversation);
+    }
+    assert.equal(addresses.length, 3);
+    assert.notEqual(addresses[0], addresses[1]);
+    assert.notEqual(addresses[0], visit);
+    assert.notEqual(addresses[1], visit);
+    assert.equal(addresses[0], addresses[2]);
+    assert.deepEqual(turns.map(({ message, attributes }) => [message, attributes.sessionId, attributes.mode]), [
+      ["How should I follow up?", visit, "chat"],
+      ["How should I follow up?", visit, "chat"],
+      ["How should I follow up?", visit, "chat"],
+    ]);
+    assert.ok(studioCalls.some(({ action }) => action === "getSessionContext"));
+    assert.ok(studioCalls.some(({ action }) => action === "isCalibrationSession"));
+    assert.ok(studioCalls.every(({ sessionId }) => sessionId === visit));
+  });
+});
+
+const refusedConversations: [string, CompletionRequest & StudioSession, number][] = [
+  ["a caller without service authorization", { service: false }, 401],
+  ["an anonymous session", { anonymous: true }, 403],
+  ["explicit voice mode", { mode: "voice" }, 403],
+  ["the default voice mode", { mode: null }, 403],
+  ["a missing session", { session: false }, 403],
+  ["a malformed id", { conversation: "../other card" }, 403],
+  ["an empty id", { conversation: "" }, 403],
+  ["an overlong id", { conversation: "a".repeat(81) }, 403],
+  ["an ordinary twin session", { calibration: false }, 403],
+  ["a voice tool-result acknowledgment", { mode: "voice", toolResult: true }, 403],
+];
+for (const [name, input, status] of refusedConversations) {
+  test(`refuses a calibration conversation id for ${name}`, async () => {
+    await withCalibrationTransport(input, async (send, { addresses, turns }) => {
+      const reply = await send(input);
+      assert.equal(reply.status, status, reply.body);
+      assert.deepEqual(addresses, []);
+      assert.deepEqual(turns, []);
+    });
+  });
+}
+
+test("ordinary requests use the original session address and omit the conversation ID header", async () => {
+  await withCalibrationTransport({ calibration: false }, async (send, { visit, studioCalls, addresses, turns }) => {
+    for (const mode of [null, "chat"] as const) {
+      const { status, body, conversationId } = await send({ conversation: null, mode });
+      assert.equal(status, 200);
+      assert.match(body, /Ask about their timing first\./);
+      assert.equal(conversationId, null);
+    }
+    const acknowledgment = await send({ conversation: null, mode: "voice", toolResult: true });
+    assert.equal(acknowledgment.status, 200);
+    assert.match(acknowledgment.body, /data: \[DONE\]/);
+    assert.equal(acknowledgment.conversationId, null);
+    assert.deepEqual(addresses, [visit, visit]);
+    assert.deepEqual(turns.map(({ attributes }) => [attributes.sessionId, attributes.mode]), [[visit, "voice"], [visit, "chat"]]);
+    assert.equal(studioCalls.filter(({ action }) => action === "authorizeRuntimeSession").length, 3);
+  });
+});

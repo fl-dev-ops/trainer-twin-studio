@@ -82,6 +82,7 @@ BEGIN
   END;
   BEGIN
     PERFORM pg_temp.sess('ta-x7', 'ta-admin', 'ta-twin', 'chat', NULL);
+    SET CONSTRAINTS twin_session_mode IMMEDIATE; -- checked at commit: a cards visit's run is linked after its session
     RAISE EXCEPTION 'Twin chat session was accepted';
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     IF SQLERRM <> 'Twin sessions are voice only' THEN RAISE; END IF;

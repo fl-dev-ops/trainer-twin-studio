@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { useRefresh } from "@/lib/use-refresh";
 import { PageContainer } from "@/components/page-container";
 import { dashRoute } from "@/lib/routes";
+import type { Route } from "next";
 
 type Session = RoleplayOutputs["sessions"]["get"];
 
@@ -40,9 +41,13 @@ function useReportState(id: string, initial: Session["reportState"]) {
   return state;
 }
 
-/** One practice session (reference pageSessionReport): who, rubric, goals, what went well / to work on, transcript. */
-export function RoleplaySessionReportPage({ session }: { session: Session }) {
+/**
+ * One practice session (reference pageSessionReport): who, rubric, goals, what went well / to work on, transcript.
+ * `backHref` is the studio role-play page by default; the learner's shared-report page passes its own (e.g. the org home).
+ */
+export function RoleplaySessionReportPage({ session, backHref }: { session: Session; backHref?: string }) {
   const state = useReportState(session.id, session.reportState);
+  const back = (backHref ?? dashRoute(`/roleplay/${session.roleplay.slug}`)) as Route;
   const report = session.report;
   const rubric = report?.rubricScores ?? [];
   const earned = rubric.reduce((sum, row) => sum + row.points, 0);
@@ -56,7 +61,7 @@ export function RoleplaySessionReportPage({ session }: { session: Session }) {
   return (
     <PageContainer>
       <header className="flex min-h-10 items-center">
-        <Link href={dashRoute(`/roleplay/${session.roleplay.slug}`)} className="inline-flex items-center gap-2 text-sm text-(--foreground) transition-colors hover:text-muted-foreground">
+        <Link href={back} className="inline-flex items-center gap-2 text-sm text-(--foreground) transition-colors hover:text-muted-foreground">
           <ArrowLeft className="size-4" />
           <span>{session.roleplay.name}</span>
         </Link>
@@ -81,11 +86,26 @@ export function RoleplaySessionReportPage({ session }: { session: Session }) {
               </span>
             </p>
           </div>
-          {report?.score !== undefined ? (
-            <span className={cn("rounded-full px-3 py-1 text-sm font-semibold tabular-nums", scoreTone(report.score))}>
-              {report.score} / 100 · {report.score >= 70 ? "Pass" : "Not yet"}
-            </span>
-          ) : null}
+          <div className="flex shrink-0 flex-col items-end gap-3">
+            {report?.score !== undefined ? (
+              <span className={cn("rounded-full px-3 py-1 text-sm font-semibold tabular-nums", scoreTone(report.score))}>
+                {report.score} / 100 · {report.score >= 70 ? "Pass" : "Not yet"}
+              </span>
+            ) : null}
+            {session.hasVideo ? (
+              <div className="flex w-full flex-col gap-1.5 sm:w-60">
+                <video
+                  src={`/api/sessions/${encodeURIComponent(session.id)}/video`}
+                  controls
+                  preload="metadata"
+                  className="aspect-video w-full rounded-tt-md bg-(--sidebar) object-cover"
+                />
+                <span className="text-overline text-center text-muted-foreground sm:text-left">
+                  Recording{length ? ` · ${length}` : ""}
+                </span>
+              </div>
+            ) : null}
+          </div>
         </article>
 
         {!report ? (

@@ -17,6 +17,7 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 const COPILOT_OFF = [
   copilotOff("/talk"),
   copilotOff("/twin/[id]/calibrate"),
+  copilotOff("/twin/[id]/calibrate/call"),
   copilotOff("/roleplay/[id]/calibrate"),
 ];
 
@@ -47,11 +48,13 @@ export function ShellFallback() {
   return isFullscreen(usePathname()) ? null : <LoadingTable />;
 }
 
-export function AppShell({ children, hideRoleplay = false, bots = false, orgs = [], orgId = null, copilot }: {
+export function AppShell({ children, hideRoleplay = false, hideTwin = false, bots = false, orgs = [], orgId = null, copilot }: {
   children: ReactNode;
   /** The copilot panel as this person left it (cookies read by the layout), so a reload doesn't animate it open. */
   copilot?: { open: boolean; width?: number; layout?: CopilotLayout };
   hideRoleplay?: boolean;
+  /** A role-play-only org (org metadata flag): no Twin group. */
+  hideTwin?: boolean;
   /** The org may use bots (org metadata flag). */
   bots?: boolean;
   /** The studio orgs this person can switch between, and the one this page is in. */
@@ -69,7 +72,7 @@ export function AppShell({ children, hideRoleplay = false, bots = false, orgs = 
     >
       {/* The copilot sits beside every page (components/copilot/panel.tsx): its dock is the row's last column. */}
       <CopilotPanelProvider defaultOpen={copilot?.open} defaultWidth={copilot?.width} defaultLayout={copilot?.layout} roleplay={!hideRoleplay} hiddenOn={COPILOT_OFF}>
-        <AppSidebar hideRoleplay={hideRoleplay} bots={bots} orgs={orgs} orgId={orgId} />
+        <AppSidebar hideRoleplay={hideRoleplay} hideTwin={hideTwin} bots={bots} orgs={orgs} orgId={orgId} />
         {/* Prototype: flat content panel, flush against the rail (reference .main). */}
         <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
           {/* Desktop collapses via the sidebar logo; on mobile the sidebar is a drawer and needs an opener. */}

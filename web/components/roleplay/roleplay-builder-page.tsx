@@ -458,6 +458,11 @@ export function RoleplayBuilderPage({ slug, initial, character: initialCharacter
               control={<SwitchToggle checked={before.preScreenshare} onChange={(on) => saveSettings({ before: { ...before, preScreenshare: on } }, `Screen share turned ${on ? "on" : "off"}`)} label="Share screen" />}
             />
             <SettingCard
+              title="Email the report to the learner"
+              description="When the report is ready, email the learner their summary, score, rubric and goals."
+              control={<SwitchToggle checked={before.autoShareReport === true} onChange={(on) => saveSettings({ before: { ...before, autoShareReport: on } }, `Emailing the report to the learner turned ${on ? "on" : "off"}`)} label="Email the report to the learner" />}
+            />
+            <SettingCard
               title="Upload a file"
               description="Learners may add a file before the call starts. A PDF or an image (PNG, JPEG or WebP), up to 10 MB."
               control={<SwitchToggle checked={before.preUpload} onChange={(on) => saveSettings({ before: { ...before, preUpload: on } }, `File upload before the call turned ${on ? "on" : "off"}`)} label="Upload a file before the call" />}

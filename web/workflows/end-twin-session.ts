@@ -5,7 +5,7 @@
 // ./steps/twin-session-report.ts.
 
 import { sleep } from "workflow";
-import { readCalibration, scoreCalibration } from "./steps/calibration";
+import { readCalibration, saveVoiceRun, scoreCalibration } from "./steps/calibration";
 import { chargeCall, closeRoom, takeReport } from "./steps/session-end";
 import { failTwinReport, generateTwinReport, readTwinSession, storeTwinReport } from "./steps/twin-session-report";
 
@@ -20,9 +20,12 @@ export async function endTwinSession(sessionId: string) {
   await chargeCall(sessionId);
   // A calibration (specs/practice.md rule 14): no learner report; scored once the agent's final transcript is in.
   const calibration = await readCalibration(sessionId);
+  if (calibration === "cards") return { status: "ended" as const, calibration: "cards" as const };
   if (calibration !== "none") {
     for (let check = 0; check < TRANSCRIPT_CHECKS && (await readCalibration(sessionId)) === "waiting"; check++) await sleep(TRANSCRIPT_INTERVAL);
     await scoreCalibration(sessionId);
+    // The call's own score stands even when its run can't be saved.
+    await saveVoiceRun(sessionId).catch(() => undefined);
     return { status: "ended" as const, calibration: "scored" as const };
   }
   // Learner calls (completed, or abandoned when the learner spoke): the report.

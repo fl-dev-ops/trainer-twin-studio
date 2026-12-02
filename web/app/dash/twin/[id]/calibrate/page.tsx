@@ -1,14 +1,12 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { CalibrationCall } from "@/components/calibration/calibration-call";
+import { CalibrationCards } from "@/components/calibration/calibration-cards";
 import { api, useApi } from "@/lib/api";
 
-export default function TwinLiveCalibrateRoute() {
+/** Calibrate: packs of ten questions (lib/calibration/methods/cards.ts). The voice call is at `/calibrate/call`, unlinked for now. */
+export default function TwinCalibrateRoute() {
   const { id } = useParams<{ id: string }>();
-  const [{ name, face, blocked }, agent] = useApi(["twin.calibrate", id], () =>
-    Promise.all([api.twin.calibrations.list.query({ slug: id }), api.twin.agents.get.query({ slug: id })]),
-  );
-  // The trainer rehearses what learners get: Attach shows only when the twin allows images during the call.
-  return <CalibrationCall slug={id} scenarioName={name} twinName={name} photoUrl={face.avatarUrl} twin attach={agent.settings.duringUpload} blocked={blocked} />;
+  const { name, face, paused, resume, score } = useApi(["twin.calibrations.list", id], () => api.twin.calibrations.list.query({ slug: id }));
+  return <CalibrationCards slug={id} twinName={name} photoUrl={face.avatarUrl} blocked={paused} resume={resume} score={score} />;
 }

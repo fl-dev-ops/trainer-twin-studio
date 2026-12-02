@@ -207,6 +207,15 @@ export default defineChannel({
         (m.role === "developer" && contentToText(m.content).includes("[SCREEN OBSERVER")) ||
         (Array.isArray(m.content) && m.content.some((part) => !part || typeof part !== "object" || !("type" in part) || part.type !== "text"))
       )) return Response.json({ error: "Public sessions accept voice input only" }, { status: 403 });
+      // A calibration card asks in a conversation of its own, so the twin starts fresh on it; what the twin knows still
+      // comes from the visit's session. Only the studio's own text calibrations may (web/lib/calibration/twin-reply.ts).
+      const conversation = request.headers.get("x-trainertwin-conversation-id")?.trim();
+      if (conversation !== undefined) {
+        const allowed = runtimeSessionId && !anonymous && /^[A-Za-z0-9_-]{1,80}$/.test(conversation)
+          && request.headers.get("x-trainertwin-mode")?.trim() === "chat"
+          && (await sessionModeFor({ orgId, sessionId: runtimeSessionId, agentSlug: request.headers.get("x-trainertwin-agent-slug")?.trim() || undefined })) === "twin-calibration";
+        if (!allowed) return Response.json({ error: "A conversation id is only for a text calibration" }, { status: 403 });
+      }
       const latestRaw = [...(body?.messages ?? [])].reverse().find(
         (m) => m.role === "user" || m.role === "tool" || contentToText(m.content).trim() === "session-start"
       );
@@ -277,7 +286,9 @@ export default defineChannel({
 
       // Address = durable conversation cursor
       const sessionIdHeader = request.headers.get("x-trainertwin-session-id")?.trim();
-      const address = sessionIdHeader || (bearer ? `token:${bearer}` : `sess:${crypto.randomUUID()}`);
+      const address = conversation !== undefined
+        ? `calibration:${orgId}:${sessionIdHeader}:${conversation}`
+        : sessionIdHeader || (bearer ? `token:${bearer}` : `sess:${crypto.randomUUID()}`);
       const sessionId = sessionIdHeader || (bearer ? bearer : address);
 
       const modeHeader = request.headers.get("x-trainertwin-mode")?.trim();
@@ -695,6 +706,8 @@ export default defineChannel({
 
       return new Response(readable, {
         headers: {
+          // Says the conversation id was honoured: web keeps no card answer without it (an older chat ignores the header).
+          ...(conversation !== undefined ? { "x-trainertwin-conversation-id": conversation } : {}),
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache",
           connection: "close",

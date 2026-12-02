@@ -39,7 +39,7 @@ test("API: learners (user role) are refused every calibration procedure", async 
 });
 
 test("API: the separate calibration start and score mutations do not exist", () => {
-  expect(Object.keys(twinRouter._def.record.calibrations).sort()).toEqual(["evidence", "get", "list", "rate"]);
+  expect(Object.keys(twinRouter._def.record.calibrations).sort()).toEqual(["cards", "evidence", "get", "list", "rate"]);
 });
 
 test("API: anonymous callers are refused", async () => {

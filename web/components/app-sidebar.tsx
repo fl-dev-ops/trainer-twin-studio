@@ -128,21 +128,23 @@ function Brand() {
   );
 }
 
-/** hideRoleplay: a twin-only org (org metadata flag) gets no Role play group; bots: only orgs with bots see Bots. */
+/** hideRoleplay: a twin-only org gets no Role play group; hideTwin: a role-play-only org gets no Twin group; bots: only orgs with bots see Bots. */
 export function AppSidebar({
   hideRoleplay = false,
+  hideTwin = false,
   bots = false,
   orgs = [],
   orgId = null,
 }: {
   hideRoleplay?: boolean;
+  hideTwin?: boolean;
   bots?: boolean;
   orgs?: SwitchableOrg[];
   orgId?: string | null;
 }) {
   const pathname = usePathname();
   const tab = useSearchParams().get("tab");
-  const groups = NAV_GROUPS.filter((group) => !(hideRoleplay && group.label === "Role play") && !(!bots && group.label === "Bots"));
+  const groups = NAV_GROUPS.filter((group) => !(hideRoleplay && group.label === "Role play") && !(hideTwin && group.label === "Twin") && !(!bots && group.label === "Bots"));
 
   return (
     <Sidebar variant="sidebar" collapsible="icon">

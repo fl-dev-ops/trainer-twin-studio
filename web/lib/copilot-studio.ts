@@ -185,7 +185,7 @@ export async function runCopilotStudio(actor: Actor, input: CopilotStudioInput, 
       const kind = kindOf(agent);
       const base = {
         slug: agent.slug, name: agent.name, kind, version: agent.version, archived: agent.archivedAt !== null,
-        description: text(asRecord(agent.data).objective), settings: beforeSettings(agent.data),
+        description: text(asRecord(agent.data).objective), settings: beforeSettings(agent.data, agent.kind),
       };
       if (agent.kind === "TWIN") return base;
       return {

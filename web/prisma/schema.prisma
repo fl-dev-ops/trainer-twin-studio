@@ -76,6 +76,9 @@ model Agent {
   sessions        InterviewSession[]
   twinAssignments TwinAssignment[]
   twinShareLinks  TwinShareLink[]
+  calibrationRuns CalibrationRun[]
+  calibrationQuestions CalibrationQuestion[]
+  playbookRules  PlaybookRule[]
   primarySkillId  String?
   primarySkill    Skill?             @relation(fields: [primarySkillId, orgId], references: [id, orgId], onDelete: Restrict, onUpdate: Restrict)
 
@@ -500,6 +503,7 @@ model InterviewSession {
   chargesOrg       Boolean             @default(false)
   twinCalibration  TwinCalibration?
   turnEvidence     TwinTurnEvidence[]
+  calibrationAnswers CalibrationAnswer[]
 
   @@unique([id, orgId])
   @@index([orgId, userId])
@@ -548,6 +552,7 @@ model User {
   issueReports       IssueReport[]
   twinAssignments    TwinAssignment[]
   copilotSessions    CopilotSession[]
+  playbookRules      PlaybookRule[]
 
   @@unique([email])
   @@map("user")
@@ -1126,8 +1131,15 @@ model TwinCalibration {
   /// The end workflow claims scoring before calling the model, so two workers never both pay for it (specs/practice.md rule 14).
   scoreClaimedAt  DateTime?
 
+  /// The calibration run this call or text visit belongs to (lib/calibration): set at start for cards, after the call
+  /// for voice. Null on calls from before runs, and on voice calls with no rated reply.
+  runId           String?
+
   session InterviewSession        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  run     CalibrationRun?         @relation(fields: [runId], references: [id], onDelete: NoAction)
   ratings TwinCalibrationRating[]
+
+  @@index([runId])
 }
 
 /// One rated twin reply. The text is kept as rated, so the review shows exactly what was judged.
@@ -1144,6 +1156,98 @@ model TwinCalibrationRating {
   calibration TwinCalibration @relation(fields: [calibrationId], references: [id], onDelete: Cascade)
 
   @@unique([calibrationId, turnIndex])
+}
+
+// ---- Unified calibration (migration unified_calibration; lib/calibration) ----
+// Every way of calibrating a twin (a "method") writes the same records: a run, the twin's answers as the server has
+// them, and a person's verdict on each. DB triggers keep answers fixed once given and verdicts fixed once the run is
+// complete; the checks and triggers live only in the migration.
+
+/// One calibration exercise. A voice run is one call; a cards run outlives its visits (one open per person per twin).
+model CalibrationRun {
+  id              String    @id @default(cuid())
+  orgId           String
+  agentId         String
+  createdByUserId String
+  createdByRole   String // coach (org admin) | team (CHECK), when it was made
+  method          String // voice | cards (CHECK)
+  status          String    @default("open") // open | complete (CHECK)
+  createdAt       DateTime  @default(now())
+  completedAt     DateTime?
+
+  agent   Agent               @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  visits  TwinCalibration[]
+  answers CalibrationAnswer[]
+
+  @@index([orgId, agentId, createdAt])
+}
+
+/// A question a learner might ask, written from a skill's situation. One pool per twin, each asked once.
+model CalibrationQuestion {
+  id        String    @id @default(cuid())
+  orgId     String
+  agentId   String
+  skillSlug String
+  skillName String
+  skillHash String // the skill as it was when this was written; questions about an older one are not asked
+  topic     String
+  text      String
+  createdAt DateTime  @default(now())
+  askedAt   DateTime?
+
+  agent   Agent               @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  answers CalibrationAnswer[]
+
+  @@index([agentId, askedAt])
+}
+
+/// One question and the twin's reply. A card waits for its reply (null until asked); a voice answer is saved with it.
+model CalibrationAnswer {
+  id               String    @id @default(cuid())
+  runId            String
+  itemKey          String // what it is within its run: the card's position, or the call's evidence row
+  position         Int
+  questionId       String?
+  question         String
+  skillSlug        String? // the skill it tests, when known
+  skillName        String?
+  topic            String?
+  reply            String?
+  sessionId        String? // the call or visit it was given in
+  config           Json? // exactly what answered: skill, persona and twin versions (lib/calibration/config.ts)
+  fingerprint      String? // hash of config: answers from the same twin configuration share it
+  followsCorrection Boolean  @default(false) // voice: given after the coach corrected the twin in the same call
+  claimToken       String? // who is asking the twin now, so one reply is kept
+  claimedAt        DateTime?
+  answeredAt       DateTime?
+  createdAt        DateTime  @default(now())
+
+  run      CalibrationRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  source   CalibrationQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
+  session  InterviewSession?    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  verdicts CalibrationVerdict[]
+
+  @@unique([runId, itemKey])
+  @@index([sessionId])
+  @@index([questionId])
+}
+
+/// One person's mark on an answer.
+model CalibrationVerdict {
+  id               String   @id @default(cuid())
+  answerId         String
+  judgeUserId      String
+  judgeRole        String // coach | team (CHECK)
+  rating           String // like | off (CHECK)
+  reasons          String[] @default([]) // what was off (CHECK): advice, facts, style, scope
+  correction       String? // what they would have said
+  correctionSource String? // typed | spoken (CHECK)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  answer CalibrationAnswer @relation(fields: [answerId], references: [id], onDelete: Cascade)
+
+  @@unique([answerId, judgeUserId])
 }
 
 /// A copilot conversation (an eve session) and who it belongs to. eve has no per-session access control, so the web
@@ -1384,4 +1488,26 @@ model AgentPersona {
   @@id([agentId, personaId])
   @@unique([agentId, position])
   @@index([personaId])
+}
+
+/// Do's & Don'ts: a skill's main rules, from its playbook or added by the studio (lib/twin/playbook-rules.ts). One list
+/// per skill (topic), shared by its twins. The twin doesn't read these yet.
+model PlaybookRule {
+  id             String    @id @default(cuid())
+  orgId          String
+  skillAgentId   String // the skill (topic): its skill twin, whose playbook the rule is from (trigger: same org)
+  kind           String // do | dont (CHECK)
+  position       Int // order within its skill and kind (>= 0, CHECK)
+  text           String // as shown now (1–500 characters, CHECK)
+  originalText   String? // the playbook's sentence, word for word; null for a line someone added (CHECK)
+  source         String // playbook | edited | added (CHECK)
+  editedByUserId String? // who last changed it
+  removedAt      DateTime? // hidden from the list; kept, so it can be restored and isn't suggested again
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  skillAgent Agent @relation(fields: [skillAgentId], references: [id], onDelete: Cascade)
+  editedBy   User? @relation(fields: [editedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([skillAgentId, kind, position])
 }

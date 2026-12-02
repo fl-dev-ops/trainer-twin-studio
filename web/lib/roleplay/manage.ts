@@ -28,7 +28,7 @@ export async function updateRoleplay(
         where: { id: fresh.id },
         data: { data: {
           ...(managed ? packageFieldsOmitted(latest) : latest),
-          ...(patch.before ? { before: { ...beforeSettings(latest), ...patch.before } } : {}),
+          ...(patch.before ? { before: { ...beforeSettings(latest, "ROLEPLAY"), ...patch.before } } : {}),
           ...(patch.tools ? { tools: { ...toolSettings(latest), ...patch.tools } } : {}),
         } },
       });
@@ -41,7 +41,7 @@ export async function updateRoleplay(
   if ((agent.data as { source?: unknown } | null)?.source !== ROLEPLAY_SOURCE) {
     throw new ScenarioIngestError("This role play does not use builder fields: update its script through its publishing flow", 400);
   }
-  const before = patch.before && { ...beforeSettings(agent.data), ...patch.before };
+  const before = patch.before && { ...beforeSettings(agent.data, "ROLEPLAY"), ...patch.before };
   const tools = patch.tools && { ...toolSettings(agent.data), ...patch.tools };
   const hydrated = agent.primarySkillId ? await hydrateAgentSkill(orgId, agent) : agent;
   const current = roleplayBuilderFrom(hydrated.data);

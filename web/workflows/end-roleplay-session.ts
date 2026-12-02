@@ -6,7 +6,7 @@
 
 import { sleep } from "workflow";
 import { chargeCall, closeRoom, takeReport, writeSessionReport } from "./steps/session-end";
-import { failRoleplayReport, generateRoleplayReport, readRoleplaySession, storeRoleplayReport } from "./steps/roleplay-session-report";
+import { failRoleplayReport, generateRoleplayReport, readRoleplaySession, shareRoleplayReport, storeRoleplayReport } from "./steps/roleplay-session-report";
 
 /** How long to wait for the voice agent's full transcript before using the one the browser saved. */
 const TRANSCRIPT_CHECKS = 12;
@@ -35,6 +35,8 @@ export async function endRoleplaySession(sessionId: string) {
   try {
     const scored = await generateRoleplayReport(sessionId);
     await storeRoleplayReport(sessionId, scored);
+    // Email the learner their report when the role play has auto-share on (no-op otherwise; never blocks the end).
+    await shareRoleplayReport(sessionId);
     return { status: "ended" as const, report: "completed" as const };
   } catch (error) {
     await failRoleplayReport(sessionId);
