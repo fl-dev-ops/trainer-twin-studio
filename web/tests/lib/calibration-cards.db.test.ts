@@ -45,7 +45,6 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     f = minutesFixture();
     other = undefined;
     await f.create();
-    await db.organization.update({ where: { id: f.org.id }, data: { metadata: JSON.stringify({ calibrationCards: true }) } });
     await db.agent.update({ where: { id: f.twin.id }, data: { data: legacy("Follow-up", "Uncertain client") } });
 
     secret = process.env.COPILOT_SERVICE_SECRET;
@@ -129,21 +128,13 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     return { skill, version };
   }
 
-  test("refuses not_found with cards off", async () => {
+  test("works for every org: no flag in its metadata", async () => {
     await db.organization.update({ where: { id: f.org.id }, data: { metadata: "{}" } });
-    await expect(start()).rejects.toMatchObject(notFound);
-    expect((await caller().list(twin())).cardsOn).toBe(false);
-    expect(await db.calibrationRun.count({ where: runWhere() })).toBe(0);
-    expect(gateway).not.toHaveBeenCalled();
-    expect(initializations).toHaveLength(0);
-  });
-
-  test("refuses not_found when reviewing a run with cards turned off", async () => {
     const visit = await start();
     await ask(visit, 0);
     await mark(visit, 0);
-    await db.organization.update({ where: { id: f.org.id }, data: { metadata: "{}" } });
-    await expect(caller().cards.get({ id: visit.run.id })).rejects.toMatchObject(notFound);
+    expect(await caller().cards.get({ id: visit.run.id })).toMatchObject({ answers: [expect.objectContaining({ rating: "like" })] });
+    expect((await caller().list(twin())).cards).toHaveLength(1);
   });
 
   test("refuses studio_only for a learner using cards", async () => {
@@ -160,7 +151,6 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
   test("refuses not_found for another org, and keeps asking and marking owner-only within the org", async () => {
     other = minutesFixture();
     await other.create();
-    await db.organization.update({ where: { id: other.org.id }, data: { metadata: '{"calibrationCards":true}' } });
     await teamMember();
     const visit = await start();
     const input = { sessionId: visit.sessionId, answerId: visit.run.cards[0].id };
@@ -263,8 +253,8 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
       release.resolve(stream(reply, requests[0]?.headers.get(conversationHeader) ?? null));
       await Promise.allSettled([first]);
     }
-    expect(await first).toEqual({ reply });
-    expect(await ask(visit, 0)).toEqual({ reply });
+    expect(await first).toMatchObject({ reply });
+    expect(await ask(visit, 0)).toMatchObject({ reply });
     expect(requests).toHaveLength(1);
     expect(requests[0].headers.get("x-trainertwin-mode")).toBe("chat");
     expect(requests[0].headers.get("x-trainertwin-session-id")).toBe(visit.sessionId);
@@ -283,7 +273,7 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     });
     expect(await answer(answerId)).toMatchObject({ reply: null, answeredAt: null, config: null, sessionId: null, claimedAt: null });
     respond = twinReply;
-    expect(await ask(visit, 0)).toEqual({ reply });
+    expect(await ask(visit, 0)).toMatchObject({ reply });
     await ask(visit, 1);
     expect(conversationIds()).toEqual([expect.any(String), expect.any(String), expect.any(String)]);
     expect(new Set(conversationIds()).size).toBe(3);
@@ -305,7 +295,7 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     });
 
     respond = twinReply;
-    expect(await ask(visit, 0)).toEqual({ reply });
+    expect(await ask(visit, 0)).toMatchObject({ reply });
     expect(conversationIds()).toEqual([expect.any(String), expect.any(String)]);
     expect(new Set(conversationIds()).size).toBe(2);
     expect(await answer(answerId)).toMatchObject({
@@ -342,10 +332,10 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
       await Promise.race([entered.promise, first]);
       await db.calibrationAnswer.update({ where: { id: answerId }, data: { claimedAt: new Date(Date.now() - 91_000) } });
       respond = (request) => stream("The takeover answer.", request.headers.get(conversationHeader));
-      expect(await ask(visit, 0)).toEqual({ reply: "The takeover answer." });
+      expect(await ask(visit, 0)).toMatchObject({ reply: "The takeover answer." });
       const winner = await answer(answerId);
       slow.resolve(stream("The expired worker's answer.", requests[0].headers.get(conversationHeader)));
-      expect(await first).toEqual({ reply: winner.reply });
+      expect(await first).toMatchObject({ reply: winner.reply });
       expect(await answer(answerId)).toEqual(winner);
       expect(winner.reply).toBe("The takeover answer.");
       expect(new Set(conversationIds()).size).toBe(2);
@@ -367,7 +357,7 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     expect(dispatch).toHaveBeenCalledWith(second.sessionId);
     await expect(ask(second, 0)).rejects.toMatchObject(ended);
     expect(requests).toHaveLength(0);
-    expect(await ask(third, 0)).toEqual({ reply });
+    expect(await ask(third, 0)).toMatchObject({ reply });
   });
 
   test("refuses calibration_ended for an already answered card on an ended visit", async () => {
@@ -443,30 +433,40 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
   });
 
   test("the coach can re-mark while open; the last mark completes the full ten-card loop", async () => {
+    expect((await caller().list(twin())).resume).toBeNull();
     const visit = await start();
+    const opened = await caller().list(twin());
+    expect({ resume: opened.resume, cards: opened.cards }).toEqual({
+      resume: { marked: 0, total: 10 },
+      cards: [expect.objectContaining({ id: visit.run.id, open: true, marked: 0, resumable: true, test: false })],
+    });
     expect(visit.run).toMatchObject({ complete: false, test: false });
     expect(visit.run.cards).toHaveLength(10);
     expect(visit.run.cards.every((card) => card.reply === null && card.verdict === null)).toBe(true);
     const answerId = visit.run.cards[0].id;
     await ask(visit, 0);
-    expect(await mark(visit, 0)).toEqual({ complete: false });
-    expect(await caller().cards.mark({ answerId, rating: "off", reasons: ["advice"] })).toEqual({ complete: false });
+    expect(await mark(visit, 0)).toMatchObject({ complete: false });
+    expect(await caller().cards.mark({ answerId, rating: "off", reasons: ["advice"] })).toMatchObject({ complete: false });
     expect((await answer(answerId)).verdicts).toEqual([expect.objectContaining({
       rating: "off", reasons: ["advice"], correction: null, judgeRole: "coach", judgeUserId: f.trainer.id,
     })]);
-    expect(await mark(visit, 0)).toEqual({ complete: false });
+    expect(await mark(visit, 0)).toMatchObject({ complete: false });
     expect((await answer(answerId)).verdicts).toEqual([expect.objectContaining({ rating: "like", reasons: [], correction: null })]);
+    const halfway = await caller().list(twin());
+    expect({ resume: halfway.resume, resumable: halfway.cards[0].resumable }).toEqual({ resume: { marked: 1, total: 10 }, resumable: true });
     for (let i = 1; i < 10; i++) {
-      expect(await ask(visit, i)).toEqual({ reply });
-      expect(await mark(visit, i)).toEqual({ complete: i === 9 });
+      expect(await ask(visit, i)).toMatchObject({ reply });
+      expect(await mark(visit, i)).toMatchObject({ complete: i === 9 });
     }
     const saved = await db.calibrationRun.findUniqueOrThrow({ where: { id: visit.run.id } });
     expect(saved).toMatchObject({ method: "cards", status: "complete", createdByRole: "coach", completedAt: expect.any(Date) });
     const last = await answer(visit.run.cards[9].id);
-    expect(await mark(visit, 9)).toEqual({ complete: true });
+    expect(await mark(visit, 9)).toMatchObject({ complete: true });
     expect(await answer(last.id)).toEqual(last);
     expect(await db.calibrationRun.findUniqueOrThrow({ where: { id: visit.run.id } })).toEqual(saved);
     expect(new Set(conversationIds()).size).toBe(10);
+    const done = await caller().list(twin());
+    expect({ resume: done.resume, resumable: done.cards[0].resumable }).toEqual({ resume: null, resumable: false });
   });
 
   test("hard-deleting one of two completed round visits leaves only the other visit's answers in an unfinished round", async () => {
@@ -512,9 +512,9 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     for (let i = 0; i < 9; i++) { await ask(visit, i); await mark(visit, i); }
     await ask(visit, 9);
     const input = { answerId: visit.run.cards[9].id, rating: "off" as const, reasons: ["advice" as const], correction: "Ask what changed." };
-    expect(await caller().cards.mark(input)).toEqual({ complete: true });
+    expect(await caller().cards.mark(input)).toMatchObject({ complete: true });
     const saved = await answer(input.answerId);
-    expect(await caller().cards.mark(input)).toEqual({ complete: true });
+    expect(await caller().cards.mark(input)).toMatchObject({ complete: true });
     expect(await answer(input.answerId)).toEqual(saved);
     const attempts = await Promise.allSettled([
       caller().cards.mark({ ...input, reasons: ["facts"] }),
@@ -592,13 +592,19 @@ describe.skipIf(!localMinutesDb)("cards calibration (real PostgreSQL)", () => {
     const visit = await team.cards.start(twin());
     const first = visit.run.cards[0];
     expect(visit.run.test).toBe(true);
+    // Their own open pack is listed for them only, until something in it is marked.
     expect((await caller().list(twin())).cards).toEqual([]);
+    expect((await team.list(twin())).cards).toEqual([expect.objectContaining({ id: visit.run.id, open: true, marked: 0 })]);
     await team.cards.ask({ sessionId: visit.sessionId, answerId: first.id });
     await team.cards.mark({ answerId: first.id, rating: "off", reasons: ["style"], correction: "How can I help?" });
     expect(await db.calibrationRun.findUniqueOrThrow({ where: { id: visit.run.id } })).toMatchObject({ createdByRole: "team", createdByUserId: f.learner.id });
     expect((await answer(first.id)).verdicts).toEqual([expect.objectContaining({ judgeRole: "team", judgeUserId: f.learner.id })]);
-    for (const studio of [caller(), team]) {
+    // Only its starter continues an unfinished pack.
+    expect((await caller().list(twin())).resume).toBeNull();
+    expect((await team.list(twin())).resume).toEqual({ marked: 1, total: 10 });
+    for (const [studio, resumable] of [[caller(), false], [team, true]] as const) {
       const list = await studio.list(twin());
+      expect(list.cards[0].resumable).toBe(resumable);
       expect(list.calibrations).toEqual(before.calibrations);
       expect(list.cards).toEqual([expect.objectContaining({ id: visit.run.id, marked: 1, total: 10, off: 1, complete: false, test: true })]);
       expect(await studio.cards.get({ id: visit.run.id })).toMatchObject({

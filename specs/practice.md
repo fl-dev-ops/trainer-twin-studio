@@ -110,20 +110,29 @@
     - A verdict is "like" or "off". Only "off" has reasons and a correction. It is fixed once its run is complete.
     - The org admin's runs are the coach's; a team member's are tests. Which one is saved with the run.
     - Voice and cards results are never added together: a call's unmarked replies count as good, a card has to be marked.
-16b. **Cards** (orgs with `calibrationCards` on; otherwise `not_found`). Ten questions from the skills the twin uses now, each
-    asked in a conversation of its own.
+16b. **Cards** (packs; how twins are calibrated: the voice call is not linked). Ten questions from the skills the twin uses
+    now, each asked in a conversation of its own.
     - Fewer than ten questions starts nothing and ends no live call (`calibration_no_questions`).
     - One open run per person per twin: coming back, or a second tab, continues it. It outlives its visits.
     - Asking needs the person's own live visit (`calibration_ended` after). An answered card gives the same answer again;
       while another request is asking it, `calibration_busy`. A reply that fails or is cut off saves nothing
       (`calibration_twin_failed`) and can be asked again.
+    - The twin's answer shows as it is written; it is saved, and can be marked, only once it is whole. Leaving mid-answer
+      still saves it.
+    - Resuming a pack, cards still to ask about a skill that changed since get new questions about it as it is now.
     - A card is marked once answered (`calibration_unanswered` before), by the run's creator only. "Off" needs at least one
       reason (`invalid_input`); the correction is optional. Marking the last card completes the run, after which a
       different mark is refused (`calibration_complete`) and the same one changes nothing.
     - Questions about a skill as it was before it was republished are not asked. A deleted visit takes its answers with it;
-      the round then counts as unfinished.
+      the pack then counts as unfinished.
     - The chat service must confirm the card's own conversation; otherwise nothing is saved (`calibration_twin_failed`).
     - A visit has no transcript, learner report, learner memory or rule 14 score.
+16d. **The twin's score** comes from the coach's complete, whole packs only (team packs are tests, calls never count). It
+    shows after 6 packs: the share of their answers marked "like", updated with every pack. Before that, counts only.
+    Its 95% Wilson interval is worked out for us and never shown. The studio always shows 6 numbered pack slots: the
+    coach's counted packs oldest first, then their open ones, then empty slots up to 6 (past 6, each new pack takes the
+    next number). A pack's questions are still written only when it starts. Team tests and packs missing answers are
+    listed apart as not counted. Whoever has an open pack sees Continue, and it carries on where they left off.
 16c. **Voice.** After rule 14's score, the call's marked replies are saved as its run, once, matched to the recorded turns.
     A mark that fits no recorded turn, or could be on more than one, is left out, never saved from the page's text; nothing is assumed about unmarked
     replies. What the person said after "Feels off" is the correction; later answers in that call are marked as

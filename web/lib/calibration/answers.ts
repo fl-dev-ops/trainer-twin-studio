@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { sessionConfig } from "@/lib/calibration/config";
 import { calibrationRefusals } from "@/lib/calibration/runs";
 
@@ -12,6 +13,9 @@ import { calibrationRefusals } from "@/lib/calibration/runs";
 /** A claim older than this is a request that died: another may take it over. Longer than one reply can take. */
 const CLAIM_MS = 90_000;
 
+/** Not being asked now: never claimed, or the claim's request died. */
+export const unclaimed = (): Prisma.CalibrationAnswerWhereInput => ({ OR: [{ claimedAt: null }, { claimedAt: { lt: new Date(Date.now() - CLAIM_MS) } }] });
+
 /**
  * The answer's reply: the saved one, or `ask`'s, kept if this caller still holds the claim. `ask` gets a conversation
  * id of its own per attempt, so a retry never shows the twin its question twice.
@@ -20,7 +24,7 @@ export async function answerOnce(input: { answerId: string; sessionId: string; a
   const read = () => db.calibrationAnswer.findUniqueOrThrow({ where: { id: input.answerId }, select: { reply: true } });
   const claimToken = randomBytes(9).toString("base64url");
   const { count } = await db.calibrationAnswer.updateMany({
-    where: { id: input.answerId, reply: null, OR: [{ claimedAt: null }, { claimedAt: { lt: new Date(Date.now() - CLAIM_MS) } }] },
+    where: { id: input.answerId, reply: null, ...unclaimed() },
     data: { claimToken, claimedAt: new Date() },
   });
   if (!count) {

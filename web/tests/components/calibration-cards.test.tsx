@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import superjson from "superjson";
-import TwinCalibrateCardsRoute from "@/app/dash/twin/[id]/calibrate/cards/page";
+import TwinCalibrateRoute from "@/app/dash/twin/[id]/calibrate/page";
 import { CardsReview } from "@/components/calibration/cards-review";
 import { dashRoute } from "@/lib/routes";
 import type { TwinOutputs } from "@/lib/twin/trpc";
@@ -30,11 +30,17 @@ const review: Review = {
   }],
 };
 
-function renderIntro({ paused = null, blocked = null }: { paused?: string | null; blocked?: string | null } = {}) {
+type Score = TwinOutputs["calibrations"]["list"]["score"];
+const noScore: Score = { runsDone: 0, target: 6, reliable: false, answers: 0, liked: 0, accuracy: null };
+
+function renderIntro({ paused = null, blocked = null, resume = null, score = noScore }: {
+  paused?: string | null; blocked?: string | null; resume?: { marked: number; total: number } | null; score?: Score;
+} = {}) {
   const client = new QueryClient();
   const list: TwinOutputs["calibrations"]["list"] = {
     name: review.twinName, face: { avatarUrl: null, person: null },
-    cardsOn: true, cards: [], calibrations: [], paused, blocked,
+    cards: [], calibrations: [], paused, blocked, resume,
+    score,
   };
   client.setQueryData(["twin.calibrations.list", slug], { value: list });
   const fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request in cards intro"));
@@ -42,7 +48,7 @@ function renderIntro({ paused = null, blocked = null }: { paused?: string | null
     const html = renderToStaticMarkup(
       <PathParamsContext.Provider value={{ id: slug }}>
         <QueryClientProvider client={client}>
-          <TwinCalibrateCardsRoute />
+          <TwinCalibrateRoute />
         </QueryClientProvider>
       </PathParamsContext.Provider>,
     );
@@ -61,7 +67,25 @@ test("the cards intro offers Start for ten questions without starting a visit on
   expect(html).toContain("Starting ends any call you have open.");
   expect(html).toMatch(startButton);
   expect(html).toContain(`href="${backHref}"`);
-  expect(html).not.toContain('role="progressbar"');
+  expect(html).not.toContain('aria-label="Answers marked"');
+});
+
+test("the cards intro shows packs toward six, then the score once six are done", () => {
+  const early = renderIntro({ score: { ...noScore, runsDone: 2, answers: 20, liked: 15 } });
+  expect(early).toContain("2 of 6 packs done · your score shows after 6");
+  expect(early).toContain('aria-valuenow="2"');
+  const reliable = renderIntro({ score: { runsDone: 7, target: 6, reliable: true, answers: 70, liked: 57, accuracy: 81 } });
+  expect(reliable).toContain("81%");
+  expect(reliable).toContain("of answers felt like you · 7 packs");
+  expect(reliable).not.toContain("packs done");
+});
+
+test("the cards intro offers Continue with how far they got when a pack is unfinished", () => {
+  const html = renderIntro({ resume: { marked: 4, total: 10 } });
+  expect(html).toContain("Pick up where you left off");
+  expect(html).toContain("You marked 4 of 10 answers in this pack.");
+  expect(html).toMatch(/<button\b[^>]*>Continue<\/button>/);
+  expect(html).not.toMatch(startButton);
 });
 
 test("the cards intro shows the pause refusal instead of Start for a paused org", () => {
@@ -132,8 +156,12 @@ const browserEntry = `
   root.render(<QueryClientProvider client={new QueryClient()}><Harness /></QueryClientProvider>);
 `;
 const origin = "http://cards.test";
-const mutationPath = (name: "start" | "ask" | "mark") => `/api/twin/calibrations.cards.${name}`;
-const mutation = (name: "start" | "ask" | "mark") => (url: URL) => url.pathname === mutationPath(name);
+const mutationPath = (name: "start" | "mark") => `/api/twin/calibrations.cards.${name}`;
+const mutation = (name: "start" | "mark") => (url: URL) => url.pathname === mutationPath(name);
+const askPath = (url: URL) => url.pathname === "/api/calibration/cards/ask";
+const fulfillAsk = (route: Route, events: unknown[]) => route.fulfill({
+  contentType: "application/x-ndjson", body: events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+});
 const fulfillMutation = (route: Route, value: unknown) => route.fulfill({
   json: [{ result: { data: superjson.serialize(value) } }],
 });
@@ -198,7 +226,7 @@ browserTest("leaving while Start is pending finalizes the visit when it arrives"
 browserTest("moves focus to the question, the first off reason, and the next question", async () => {
   await withCardsBrowser(async (page) => {
     await page.route(mutation("start"), (route) => fulfillMutation(route, started));
-    await page.route(mutation("ask"), (route) => fulfillMutation(route, { reply: "Ask when they have time." }));
+    await page.route(askPath, (route) => fulfillAsk(route, [{ text: "Ask when " }, { text: "they have time." }, { reply: "Ask when they have time." }]));
     await page.route(mutation("mark"), (route) => fulfillMutation(route, { complete: false }));
 
     await page.getByRole("button", { name: "Start" }).click();
@@ -209,5 +237,36 @@ browserTest("moves focus to the question, the first off reason, and the next que
     await firstReason.click();
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await browserExpect(page.getByRole("region", { name: "Question 2 of 10" })).toBeFocused({ timeout: 3000 });
+  });
+}, 10_000);
+
+browserTest("shows the twin's reply while it is written, then the saved reply and the marks", async () => {
+  await withCardsBrowser(async (page) => {
+    await page.route(mutation("start"), (route) => fulfillMutation(route, started));
+    // A fulfilled route arrives all at once, so the ask is answered in the page from a stream the test writes to.
+    await page.evaluate(() => {
+      const send = window.fetch.bind(window);
+      const encoder = new TextEncoder();
+      const state = window as unknown as { askStream?: ReadableStreamDefaultController<Uint8Array>; write: (event: unknown, end?: boolean) => void };
+      state.write = (event, end) => {
+        state.askStream?.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        if (end) state.askStream?.close();
+      };
+      window.fetch = (input, init) => String(input).endsWith("/api/calibration/cards/ask")
+        ? Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start: (controller) => void (state.askStream = controller) })))
+        : send(input, init);
+    });
+    const write = (event: unknown, end = false) => page.evaluate(([event, end]) => (window as unknown as { write: (event: unknown, end: boolean) => void }).write(event, end), [event, end] as const);
+
+    await page.getByRole("button", { name: "Start" }).click();
+    await page.waitForFunction(() => Boolean((window as unknown as { askStream?: unknown }).askStream));
+    await write({ text: " Ask when " });
+    await page.getByText("Ask when", { exact: true }).waitFor();
+    expect(await page.getByRole("button", { name: "Feels like me" }).count()).toBe(0);
+    await write({ text: "they have time." });
+    await page.getByText("Ask when they have time.", { exact: true }).waitFor();
+    expect(await page.getByRole("button", { name: "Feels like me" }).count()).toBe(0);
+    await write({ reply: "Ask when they have time." }, true);
+    await browserExpect(page.getByRole("button", { name: "Feels like me" })).toBeVisible();
   });
 }, 10_000);

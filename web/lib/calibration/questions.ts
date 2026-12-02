@@ -118,6 +118,18 @@ export function questionsFrom(content: unknown, slots: QuestionSlot[], avoid: st
   });
 }
 
+/** Of these pool questions, the ones about a skill as it no longer is: republished, or no longer the twin's. */
+export async function staleQuestions(input: { orgId: string; agentId: string; ids: string[] }) {
+  if (!input.ids.length) return new Set<string>();
+  const skills = await questionSkills(input.orgId, input.agentId);
+  const hashes = new Map(skills.map((skill) => [skill.slug, skillHash(skill)]));
+  const rows = await db.calibrationQuestion.findMany({
+    where: { id: { in: input.ids }, orgId: input.orgId, agentId: input.agentId },
+    select: { id: true, skillSlug: true, skillHash: true },
+  });
+  return new Set(rows.filter((row) => hashes.get(row.skillSlug) !== row.skillHash).map((row) => row.id));
+}
+
 /**
  * The next `count` unasked questions for a twin: from its pool, topped up with newly written ones. Only about skills it
  * answers from now. Fewer when the skills list no situations or the model wrote too few. Not yet marked as asked.

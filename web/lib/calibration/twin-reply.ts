@@ -27,7 +27,23 @@ export function replyFromStream(body: string): string {
   return reply.trim();
 }
 
-export async function askTwin(input: { orgId: string; sessionId: string; agentSlug: string; conversationId: string; question: string }) {
+/** One line's text, or null (not text, or not parseable yet: replyFromStream judges the whole stream). */
+function textOf(line: string): string | null {
+  const data = line.startsWith("data:") ? line.slice(5).trim() : null;
+  if (!data || data === "[DONE]") return null;
+  try {
+    const content = (JSON.parse(data) as { choices?: { delta?: { content?: unknown } }[] }).choices?.[0]?.delta?.content;
+    return typeof content === "string" && content ? content : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the twin; `onText` gets the reply's text as it arrives. The returned reply is the whole stream, checked. */
+export async function askTwin(
+  input: { orgId: string; sessionId: string; agentSlug: string; conversationId: string; question: string },
+  onText?: (text: string) => void,
+) {
   const secret = process.env.COPILOT_SERVICE_SECRET;
   if (!secret) throw new Error("COPILOT_SERVICE_SECRET is not configured");
   const response = await fetch(new URL("/v1/chat/completions", process.env.CHAT_URL ?? "http://localhost:2000"), {
@@ -49,5 +65,20 @@ export async function askTwin(input: { orgId: string; sessionId: string; agentSl
     await response.body?.cancel();
     throw new Error("The chat service doesn't support calibration conversations yet");
   }
-  return replyFromStream(await response.text());
+  if (!onText || !response.body) return replyFromStream(await response.text());
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let body = "";
+  let partial = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    body += value;
+    const lines = (partial + value).split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) {
+      const text = textOf(line);
+      if (text) onText(text);
+    }
+  }
+  return replyFromStream(body);
 }

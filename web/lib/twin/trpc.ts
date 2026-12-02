@@ -30,11 +30,12 @@ import { AVATAR_VIDEO_TYPES, AvatarError, avatarPhotoUrl, avatarState, avatarVid
 import { getRun } from "workflow/api";
 import { isTwinReport, reportState } from "@/lib/twin/session-report";
 import { stripAttachments } from "@/lib/markers";
-import { askCard, cardsEnabled, markCard, requireCards, startCards } from "@/lib/calibration/methods/cards";
+import { askCard, markCard, startCards } from "@/lib/calibration/methods/cards";
 import { OFF_REASON_CODES } from "@/lib/calibration/reasons";
 import { calibrationRefusals } from "@/lib/calibration/runs";
+import { shownScore, twinScore } from "@/lib/calibration/score";
 import { MAX_CORRECTION_CHARS } from "@/lib/calibration/verdicts";
-import { cardsReview, cardsRuns } from "@/lib/calibration/views";
+import { cardsReview, cardsRuns, openPack } from "@/lib/calibration/views";
 import { rawScore, type CalibrationScore } from "@/lib/twin/calibration-score";
 import { sessionEvidence } from "@/lib/twin/evidence";
 import { updateTwin } from "@/lib/twin/manage";
@@ -557,7 +558,7 @@ const usersRouter = t.router({
 /** One voice calibration of this org that can still be seen: its call not deleted, its twin not archived (rule 15). */
 const orgCalibration = (orgId: string, id: string) => ({ id, session: { orgId, mode: "voice", deletedAt: null, agent: { archivedAt: null } } });
 
-/** Calibrating by cards (lib/calibration/methods/cards.ts): the twin answers ten questions in text, each marked. */
+/** Calibrating by cards (lib/calibration/methods/cards.ts): packs of ten questions, the twin's answers each marked. */
 const answerId = z.string().min(1).max(100);
 const cardsRouter = t.router({
   /** Starts a visit: the person's open run (or a new one) and the text session the twin answers in. */
@@ -578,7 +579,6 @@ const cardsRouter = t.router({
     .mutation(({ ctx, input: { answerId, ...verdict } }) => markCard({ orgId: ctx.user.orgId, userId: ctx.user.id, answerId, verdict })),
   /** One run's marked answers, for its review page. */
   get: studioProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ ctx, input }) => {
-    await requireCards(ctx.user.orgId);
     const review = await cardsReview(ctx.user.orgId, input.id);
     if (!review) throw refusals.notFound();
     const { agentId, ...run } = review;
@@ -591,10 +591,11 @@ const calibrationsRouter = t.router({
   /** One twin's calibrations with their like/off counts. */
   list: studioProcedure.input(slugInput).query(({ ctx, input }) => twinCall(async () => {
     const found = await findTwinAgent(ctx.user.orgId, input.slug);
-    const [rows, cards, cardsOn, paused, persona, admin] = await Promise.all([
+    const [rows, cards, resume, score, paused, persona, admin] = await Promise.all([
       calibrationRows(ctx.user.orgId, found.id),
-      cardsRuns(ctx.user.orgId, found.id),
-      cardsEnabled(ctx.user.orgId),
+      cardsRuns(ctx.user.orgId, found.id, ctx.user.id),
+      openPack(ctx.user.orgId, found.id, ctx.user.id),
+      twinScore(ctx.user.orgId, found.id, "cards").then(shownScore),
       pausedReason(ctx.user.orgId, "studio"),
       db.agent.findUniqueOrThrow({ where: { id: found.id }, select: { persona: personaFace } }),
       orgAdmin(ctx.user.orgId),
@@ -610,9 +611,11 @@ const calibrationsRouter = t.router({
       name: found.name,
       face: { person: admin, avatarUrl: aiAvatarUrl(persona.persona) },
       calibrations: rows.map((row) => omitRatings(row)),
-      /** Cards runs, and whether this org can start one (lib/calibration/methods/cards.ts). */
-      cards: cardsOn ? cards : [],
-      cardsOn,
+      /** Packs (lib/calibration/methods/cards.ts), and the twin's score from the coach's (lib/calibration/score.ts). */
+      cards,
+      /** Their unfinished pack, which Calibrate continues: { marked, total }, or null. */
+      resume,
+      score,
       /** Cards spend no minutes, so only a paused org stops them (blocked is the call's refusal: credits too). */
       paused,
       blocked,

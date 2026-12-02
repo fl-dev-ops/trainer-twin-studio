@@ -1,11 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { configOf, fingerprintOf } from "@/lib/calibration/config";
 import { voiceAnswers, type VoiceTurn } from "@/lib/calibration/methods/voice";
 import { balancedSlots, interleaveBySkill, questionsFrom, topicKey, type QuestionSkill } from "@/lib/calibration/questions";
-import { replyFromStream } from "@/lib/calibration/twin-reply";
+import { askTwin, replyFromStream } from "@/lib/calibration/twin-reply";
+import { wilson } from "@/lib/calibration/score";
 import { verdictFields } from "@/lib/calibration/verdicts";
 
 const delta = (content: string) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
@@ -29,6 +30,27 @@ test("assembles text deltas in stream order", () => {
   const opening = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\n';
   expect(replyFromStream(opening + delta("  Ask ") + delta("about the ") + delta("timeline.  ") + done))
     .toBe("Ask about the timeline.");
+});
+
+test("askTwin passes the reply's text on as it arrives, even split mid-line, and returns the checked reply", async () => {
+  const stream = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' + delta("  Ask ") + delta("about the ") + delta("timeline.") + done;
+  const pieces = [stream.slice(0, 70), stream.slice(70, 101), stream.slice(101)];
+  const conversationId = "answer-claim";
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    new ReadableStream({ start(controller) { for (const piece of pieces) controller.enqueue(new TextEncoder().encode(piece)); controller.close(); } }),
+    { headers: { "x-trainertwin-conversation-id": conversationId } },
+  ));
+  const secret = process.env.COPILOT_SERVICE_SECRET;
+  process.env.COPILOT_SERVICE_SECRET = "test-secret";
+  try {
+    const texts: string[] = [];
+    const reply = await askTwin({ orgId: "org", sessionId: "session", agentSlug: "twin", conversationId, question: "When?" }, (text) => texts.push(text));
+    expect({ texts, reply }).toEqual({ texts: ["  Ask ", "about the ", "timeline."], reply: "Ask about the timeline." });
+  } finally {
+    fetch.mockRestore();
+    if (secret === undefined) delete process.env.COPILOT_SERVICE_SECRET;
+    else process.env.COPILOT_SERVICE_SECRET = secret;
+  }
 });
 
 test("a like carries no off reasons or correction", () => {
@@ -302,4 +324,16 @@ test("calibration core imports no method and calibration methods do not import e
     visit(ast);
   }
   expect(violations).toEqual([]);
+});
+
+test("wilson matches Newcombe's (1998) worked examples, and reaches the ends exactly", () => {
+  for (const [k, n, low, high] of [[81, 263, 0.2553, 0.3662], [15, 148, 0.0624, 0.1605], [0, 20, 0, 0.1611], [1, 29, 0.0061, 0.1718]]) {
+    const interval = wilson(k, n)!;
+    expect(interval.low).toBeCloseTo(low, 4);
+    expect(interval.high).toBeCloseTo(high, 4);
+  }
+  expect(wilson(10, 10)!.high).toBe(1);
+  expect(wilson(0, 10)!.low).toBe(0);
+  expect(wilson(0, 0)).toBeNull();
+  expect(wilson(3, 2)).toBeNull();
 });

@@ -15,6 +15,7 @@ const classification: Record<string, Guard> = {
   "OPTIONS auth/[...all]": "public",
   "GET billing/invoices/[id]/pdf": "studio",
   "GET billing/invoices/[id]/receipt": "studio",
+  "POST calibration/cards/ask": "studio",
   "POST code/run": "portal",
   "POST connectors/google-drive/import": "studio",
   "GET connectors/google-drive/oauth/callback": "studio",

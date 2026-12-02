@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { TRPCClientError } from "@trpc/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { OFF_REASONS, type OffReason } from "@/lib/calibration/reasons";
 import { dashRoute } from "@/lib/routes";
 import { twinClient } from "@/lib/twin/client";
+import type { TwinScore } from "@/lib/calibration/score";
 import type { TwinOutputs } from "@/lib/twin/trpc";
 import { cn } from "@/lib/utils";
 
@@ -24,9 +24,54 @@ import { cn } from "@/lib/utils";
 type Started = TwinOutputs["calibrations"]["cards"]["start"];
 type Card = Started["run"]["cards"][number];
 
+class AskError extends Error {
+  constructor(message: string, readonly code: string | undefined) {
+    super(message);
+  }
+}
+
+/** Asks a card through /api/calibration/cards/ask: `onText` gets the reply as it is written; resolves with the saved reply. */
+async function askStreaming(sessionId: string, answerId: string, onText: (text: string) => void): Promise<{ reply: string }> {
+  const response = await fetch("/api/calibration/cards/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId, answerId }),
+  });
+  if (!response.ok || !response.body) {
+    const refusal = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+    throw new AskError(refusal?.error ?? "Something went wrong. Try again.", refusal?.code);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let partial = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (partial + value).split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line) as { text?: string; reply?: string; error?: string; code?: string };
+      if (typeof event.text === "string") onText(event.text);
+      else if (typeof event.reply === "string") return { reply: event.reply };
+      else if (event.error) throw new AskError(event.error, event.code);
+    }
+  }
+  throw new AskError("Your twin's answer was cut off. Try again.", undefined);
+}
+
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : "Something went wrong. Try again.");
 
-export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: string; twinName: string; photoUrl: string | null; blocked: string | null }) {
+export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = null, score: firstScore = null }: {
+  slug: string;
+  twinName: string;
+  photoUrl: string | null;
+  blocked: string | null;
+  /** Their unfinished pack, which Start picks up where they left off. */
+  resume?: { marked: number; total: number } | null;
+  /** The twin's score so far (lib/calibration/score.ts): packs toward 6, then "Feels like me" %. */
+  score?: TwinScore | null;
+}) {
+  const [score, setScore] = useState(firstScore);
   const queryClient = useQueryClient();
   const [visit, setVisit] = useState<Started | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
@@ -36,18 +81,23 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
 
   const update = (id: string, change: Partial<Card>) => setCards((all) => all.map((card) => (card.id === id ? { ...card, ...change } : card)));
 
+  // The twin's reply as it is written, until the saved one replaces it.
+  const [streaming, setStreaming] = useState("");
+
   const ask = async (card: Card, session: string) => {
     setBusy("ask");
     setError(null);
+    setStreaming("");
     try {
-      const { reply } = await twinClient.calibrations.cards.ask.mutate({ sessionId: session, answerId: card.id });
+      const { reply } = await askStreaming(session, card.id, (text) => setStreaming((all) => all + text));
       update(card.id, { reply });
     } catch (error) {
       // The visit ended elsewhere (another tab, a call): nothing to end here, and Try again opens a new one.
-      const ended = error instanceof TRPCClientError && (error.data as { refusal?: unknown } | undefined)?.refusal === "calibration_ended";
+      const ended = error instanceof AskError && error.code === "calibration_ended";
       if (ended) sessionId.current = null;
       setError(ended ? "You opened your twin somewhere else. Your answers are saved." : messageOf(error));
     } finally {
+      setStreaming("");
       setBusy(null);
     }
   };
@@ -95,7 +145,8 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
     setBusy("mark");
     setError(null);
     try {
-      const { complete } = await twinClient.calibrations.cards.mark.mutate({ answerId: card.id, rating, reasons, correction });
+      const { complete, score: newScore } = await twinClient.calibrations.cards.mark.mutate({ answerId: card.id, rating, reasons, correction });
+      if (newScore) setScore(newScore);
       update(card.id, { verdict: { rating, reasons, correction } });
       void queryClient.invalidateQueries({ queryKey: ["twin.calibrations.list", slug] });
       const next = cards.find((other) => other.id !== card.id && !other.verdict);
@@ -126,19 +177,25 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
         {!visit ? (
           <div className="flex flex-col items-center text-center">
             <TwinPortrait name={twinName} photoUrl={photoUrl} className="size-16 rounded-2xl text-2xl" />
-            <h1 className="mt-3 text-lg font-semibold">Does it sound like you?</h1>
+            <h1 className="mt-3 text-lg font-semibold">{resume ? "Pick up where you left off" : "Does it sound like you?"}</h1>
             <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-              Your twin answers 10 questions. Tell us which answers sound like you. You can stop and come back any time.
+              {resume
+                ? `You marked ${resume.marked} of ${resume.total} answers in this pack. Your answers are saved.`
+                : "Your twin answers 10 questions. Tell us which answers sound like you. You can stop and come back any time."}
             </p>
+            {score ? <PackProgress score={score} className="mt-6" /> : null}
             {blocked ? <p role="alert" className="mt-6 max-w-sm text-sm">{blocked}</p> : (
               <>
                 <p className="mt-2 max-w-sm text-body-s text-muted-foreground">Starting ends any call you have open.</p>
-                <div className="mt-6"><Button loading={busy === "start"} onClick={() => void start()}>Start</Button></div>
+                <div className="mt-6"><Button loading={busy === "start"} onClick={() => void start()}>{resume ? "Continue" : "Start"}</Button></div>
               </>
             )}
           </div>
         ) : (
           <>
+            {score && !visit.run.test && !score.reliable ? (
+              <p className="mb-3 text-center text-xs font-medium text-muted-foreground tabular-nums">Pack {Math.min(score.runsDone + 1, score.target)} of {score.target}</p>
+            ) : null}
             <Progress cards={cards} />
             {visit.run.test ? <p className="mt-3 text-center text-xs text-muted-foreground">This is a team test. It’s saved separately from the coach’s.</p> : null}
             {current ? (
@@ -146,7 +203,9 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
                 {current.skill ? <p className="text-xs text-muted-foreground">{current.skill}</p> : null}
                 <Bubble speaker="you">{current.question}</Bubble>
                 <div aria-live="polite">
-                  {current.reply !== null ? <Bubble speaker="twin">{current.reply}</Bubble> : busy === "ask" ? (
+                  {current.reply !== null ? <Bubble speaker="twin">{current.reply}</Bubble> : streaming.trim() ? (
+                    <Bubble speaker="twin">{streaming.trimStart()}</Bubble>
+                  ) : busy === "ask" ? (
                     <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner className="size-4" />Your twin is answering…</p>
                   ) : null}
                 </div>
@@ -160,6 +219,7 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
               <section ref={question} tabIndex={-1} className="mt-10 flex flex-col items-center text-center outline-none" aria-live="polite">
                 <h1 className="text-lg font-semibold">All done</h1>
                 <p className="mt-2 text-sm text-muted-foreground">{liked} of {cards.length} answers sounded like you.</p>
+                {score && !visit.run.test ? <PackProgress score={score} className="mt-6" /> : null}
                 <div className="mt-6 flex gap-3">
                   <Button nativeButton={false} render={<Link href={dashRoute(`/twin/${slug}/calibration/cards/${visit.run.id}`)} />}>See your answers</Button>
                   <Button variant="secondary" loading={busy === "start"} onClick={() => void start()}>10 more questions</Button>
@@ -172,6 +232,29 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked }: { slug: 
           <p role="alert" className="mt-6 text-sm">{error}</p>
         ) : null}
       </main>
+    </div>
+  );
+}
+
+/** Six packs make the score reliable: a dot per pack until then, then the score, which keeps updating. */
+function PackProgress({ score, className }: { score: TwinScore; className?: string }) {
+  if (score.reliable) {
+    return (
+      <div className={cn("flex flex-col items-center gap-1", className)}>
+        <p className="text-2xl font-semibold tabular-nums">{score.accuracy === null ? "—" : `${score.accuracy}%`}</p>
+        <p className="text-xs text-muted-foreground">of answers felt like you · {score.runsDone} packs</p>
+      </div>
+    );
+  }
+  const done = Math.min(score.runsDone, score.target);
+  return (
+    <div className={cn("flex flex-col items-center gap-2", className)}>
+      <div role="progressbar" aria-label="Packs done" aria-valuemin={0} aria-valuemax={score.target} aria-valuenow={done} className="flex gap-1.5">
+        {Array.from({ length: score.target }, (_, pack) => (
+          <span key={pack} className={cn("size-2.5 rounded-full", pack < done ? "bg-(--brand)" : "bg-muted")} />
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground tabular-nums">{done} of {score.target} packs done · your score shows after {score.target}</p>
     </div>
   );
 }
