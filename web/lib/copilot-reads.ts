@@ -1,4 +1,6 @@
 import { Prisma } from "@/lib/generated/prisma/client";
+import { CARDS_PER_RUN, visibleRun } from "@/lib/calibration/runs";
+import { shownScore, twinScore } from "@/lib/calibration/score";
 import { db } from "@/lib/db";
 import { orgPeople } from "@/lib/org-people";
 import { STUDIO_ROLES } from "@/lib/roles";
@@ -167,34 +169,88 @@ export async function readSession(orgId: string, sessionId: string, fromTurn?: n
   return row ? sessionDetail(row, fromTurn) : null;
 }
 
-/** A trainer's calibrations of the twin: when, which twin, how many answers were off. Not the ratings' text. */
+/**
+ * A twin's calibration, as the studio's Calibration page shows it (specs/practice.md rule 16): its score (only once
+ * enough packs are done; never the interval, which coaches don't see), the packs of 10 questions with any answer marked,
+ * and the earlier calibration calls. Who calibrated is a name; not the questions, replies or reasons.
+ */
 export async function listCalibrations(orgId: string, input: { twin?: string; offset?: number }) {
   const offset = input.offset ?? 0;
-  const rows = await db.twinCalibration.findMany({
-    where: { session: { orgId, deletedAt: null, ...(input.twin ? { agent: { slug: input.twin } } : {}) } },
-    orderBy: { createdAt: "desc" },
-    skip: offset,
-    take: LIST_LIMIT + 1,
-    select: {
-      id: true, createdAt: true, turns: true, offTurns: true, scoredAt: true, createdByUserId: true,
-      session: { select: { id: true, agent: { select: { name: true, slug: true } } } },
-    },
-  });
-  const page = rows.slice(0, LIST_LIMIT);
-  const people = await db.user.findMany({ where: { id: { in: [...new Set(page.map((row) => row.createdByUserId))] } }, select: { id: true, name: true } });
+  const agent = { orgId, kind: "TWIN" as const, ...(input.twin ? { slug: input.twin } : {}) };
+  const [runs, calls] = await Promise.all([
+    db.calibrationRun.findMany({
+      where: { ...visibleRun(orgId), method: "cards", agent, answers: { some: { verdicts: { some: {} } } } },
+      orderBy: { createdAt: "desc" },
+      skip: offset,
+      take: LIST_LIMIT + 1,
+      select: {
+        id: true, createdAt: true, createdByRole: true, createdByUserId: true, status: true, agentId: true,
+        agent: { select: { name: true, slug: true } },
+        _count: { select: { answers: true } },
+        answers: { select: { verdicts: { select: { rating: true } } } },
+      },
+    }),
+    db.twinCalibration.findMany({
+      // Calls only: a pack's visits are calibrations too (chat sessions of a cards run), listed above as its pack.
+      where: { session: { orgId, deletedAt: null, agent }, OR: [{ runId: null }, { run: { method: "voice" } }] },
+      orderBy: { createdAt: "desc" },
+      skip: offset,
+      take: LIST_LIMIT + 1,
+      select: {
+        id: true, createdAt: true, turns: true, offTurns: true, scoredAt: true, createdByUserId: true,
+        session: { select: { id: true, agent: { select: { name: true, slug: true } } } },
+      },
+    }),
+  ]);
+  const packs = runs.slice(0, LIST_LIMIT);
+  const callPage = calls.slice(0, LIST_LIMIT);
+  // The score of the asked twin, or of each twin on this page.
+  const twinIds = input.twin
+    ? (await db.agent.findMany({ where: agent, select: { id: true } })).map((row) => row.id)
+    : [...new Set(packs.map((run) => run.agentId))];
+  const named = new Map([...packs.map((run) => [run.agentId, run.agent] as const)]);
+  const missing = twinIds.filter((id) => !named.has(id));
+  if (missing.length) for (const row of await db.agent.findMany({ where: { id: { in: missing } }, select: { id: true, name: true, slug: true } })) named.set(row.id, row);
+  const [scores, people] = await Promise.all([
+    Promise.all(twinIds.map(async (id) => ({ id, score: shownScore(await twinScore(orgId, id, "cards")) }))),
+    db.user.findMany({ where: { id: { in: [...new Set([...packs, ...callPage].map((row) => row.createdByUserId))] } }, select: { id: true, name: true } }),
+  ]);
   const nameOf = new Map(people.map((person) => [person.id, nameOnly(person.name)]));
+  const twinOf = (row: { name: string | null; slug: string }) => ({ name: row.name || row.slug, slug: row.slug });
   return {
-    calibrations: page.map((row) => ({
+    scores: scores.map(({ id, score }) => ({
+      twin: twinOf(named.get(id)!),
+      packsDone: score.runsDone,
+      packsNeeded: score.target,
+      // A percent only once enough packs are done; before that the score isn't shown in the studio either.
+      accuracy: score.accuracy,
+    })),
+    packs: packs.map((run) => {
+      const marks = run.answers.flatMap((answer) => answer.verdicts);
+      return {
+        id: run.id,
+        twin: twinOf(run.agent),
+        by: nameOf.get(run.createdByUserId) ?? "A team member",
+        at: iso(run.createdAt),
+        marked: marks.length,
+        questions: run._count.answers,
+        off: marks.filter((mark) => mark.rating === "off").length,
+        complete: run.status === "complete" && run._count.answers === CARDS_PER_RUN,
+        // A team member's pack is a test: it never counts toward the score.
+        test: run.createdByRole === "team",
+      };
+    }),
+    calls: callPage.map((row) => ({
       id: row.id,
       sessionId: row.session.id,
-      twin: { name: row.session.agent.name || row.session.agent.slug, slug: row.session.agent.slug },
+      twin: twinOf(row.session.agent),
       by: nameOf.get(row.createdByUserId) ?? "A team member",
       at: iso(row.createdAt),
       answers: row.turns,
       offAnswers: row.offTurns,
       scored: Boolean(row.scoredAt),
     })),
-    ...(rows.length > LIST_LIMIT ? { nextOffset: offset + LIST_LIMIT } : {}),
+    ...(runs.length > LIST_LIMIT || calls.length > LIST_LIMIT ? { nextOffset: offset + LIST_LIMIT } : {}),
   };
 }
 

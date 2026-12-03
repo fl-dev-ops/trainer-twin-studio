@@ -74,16 +74,31 @@ const SCHEMAS = {
     byPerson: z.array(z.object({ name: z.string(), as: z.enum(["learner", "team", "visitor"]), minutes: z.number() })),
   }),
   calibration_list: z.object({
-    calibrations: z.array(z.object({
+    scores: z.array(z.object({
+      twin: z.object({ name: z.string(), slug: z.string() }),
+      packsDone: z.number(),
+      packsNeeded: z.number(),
+      accuracy: z.number().nullable(),
+    })),
+    packs: z.array(z.object({
       id: z.string(),
-      sessionId: z.string(),
+      twin: z.object({ name: z.string(), slug: z.string() }),
+      by: z.string(),
+      at: z.string().nullable(),
+      marked: z.number(),
+      questions: z.number(),
+      off: z.number(),
+      complete: z.boolean(),
+      test: z.boolean(),
+    })),
+    calls: z.array(z.object({
+      id: z.string(),
       twin: z.object({ name: z.string(), slug: z.string() }),
       by: z.string(),
       at: z.string().nullable(),
       answers: z.number(),
       offAnswers: z.number(),
-      scored: z.boolean(),
-    })),
+    }).passthrough()),
     nextOffset: z.number().optional(),
   }),
   team_list: z.object({
@@ -127,7 +142,7 @@ export function CopilotReadView({ name, output }: { name: string; output: unknow
       return <UsageView usage={data as z.infer<typeof SCHEMAS.usage_read>} />;
     case "calibration_list": {
       const list = data as z.infer<typeof SCHEMAS.calibration_list>;
-      return list.calibrations.length ? <CalibrationList calibrations={list.calibrations} /> : null;
+      return list.scores.length || list.packs.length || list.calls.length ? <CalibrationList list={list} /> : null;
     }
     case "team_list": {
       const list = data as z.infer<typeof SCHEMAS.team_list>;
@@ -305,24 +320,55 @@ function UsageView({ usage }: { usage: z.infer<typeof SCHEMAS.usage_read> }) {
   );
 }
 
-function CalibrationList({ calibrations }: { calibrations: z.infer<typeof SCHEMAS.calibration_list>["calibrations"] }) {
+function CalibrationList({ list }: { list: z.infer<typeof SCHEMAS.calibration_list> }) {
+  const offBadge = (off: number, of: number) => (
+    <Badge variant={off ? "warning" : "success"}>
+      <span className="tabular-nums">{off ? `${off} of ${of} off` : `${of} on point`}</span>
+    </Badge>
+  );
   return (
-    <Frame label="Calibrations the copilot read">
+    <Frame label="Calibration the copilot read">
       <ItemGroup divided>
-        {calibrations.slice(0, 6).map((c) => (
-          <Item key={c.id} size="row" role="listitem" render={<Link href={dashRoute(`/twin/${c.twin.slug}/calibration/${c.id}`)} />}>
+        {list.scores.map((score) => (
+          <Item key={`score-${score.twin.slug}`} size="row" role="listitem" render={<Link href={dashRoute(`/twin/${score.twin.slug}/calibration`)} />}>
             <ItemContent>
-              <ItemTitle>{c.twin.name}</ItemTitle>
+              <ItemTitle>{score.twin.name}</ItemTitle>
               <ItemDescription>
-                {c.by}
-                {c.at ? <> · <SessionTime iso={c.at} /></> : null}
+                {score.accuracy === null
+                  ? `${score.packsDone} of ${score.packsNeeded} packs done · the score shows after ${score.packsNeeded}`
+                  : `${score.packsDone} packs done`}
               </ItemDescription>
             </ItemContent>
-            <ItemActions>
-              <Badge variant={c.offAnswers ? "warning" : "success"}>
-                <span className="tabular-nums">{c.offAnswers ? `${c.offAnswers} of ${c.answers} off` : `${c.answers} on point`}</span>
-              </Badge>
-            </ItemActions>
+            {score.accuracy !== null ? (
+              <ItemActions>
+                <Badge variant="secondary"><span className="tabular-nums">{score.accuracy}% like you</span></Badge>
+              </ItemActions>
+            ) : null}
+          </Item>
+        ))}
+        {list.packs.slice(0, 6).map((pack) => (
+          <Item key={pack.id} size="row" role="listitem" render={<Link href={dashRoute(`/twin/${pack.twin.slug}/calibration/cards/${pack.id}`)} />}>
+            <ItemContent>
+              <ItemTitle>Pack · {pack.twin.name}</ItemTitle>
+              <ItemDescription>
+                {pack.by}
+                {pack.at ? <> · <SessionTime iso={pack.at} /></> : null}
+                {pack.test ? " · Test" : pack.complete ? "" : ` · ${pack.marked} of ${pack.questions} marked`}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>{offBadge(pack.off, pack.marked)}</ItemActions>
+          </Item>
+        ))}
+        {list.calls.slice(0, 6).map((call) => (
+          <Item key={call.id} size="row" role="listitem" render={<Link href={dashRoute(`/twin/${call.twin.slug}/calibration/${call.id}`)} />}>
+            <ItemContent>
+              <ItemTitle>Call · {call.twin.name}</ItemTitle>
+              <ItemDescription>
+                {call.by}
+                {call.at ? <> · <SessionTime iso={call.at} /></> : null}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>{offBadge(call.offAnswers, call.answers)}</ItemActions>
           </Item>
         ))}
       </ItemGroup>

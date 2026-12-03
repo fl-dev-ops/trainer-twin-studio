@@ -118,4 +118,43 @@ describe.skipIf(!localMinutesDb)("Copilot reads: privacy contract (real Postgres
     }
     expect((await read("listSessions", { email: org.learner.email })).status).toBe(400);
   });
+
+  test("calibration reads as the studio shows it: packs, the score only after six, team packs as tests, no question or reply text", async () => {
+    // A pack as Calibrate makes it: a run, its chat visit, and 10 answers given there and marked by its maker.
+    const pack = async (role: "coach" | "team", off: number) => {
+      const run = await db.calibrationRun.create({ data: { orgId: org.org.id, agentId: org.twin.id, createdByUserId: org.trainer.id, createdByRole: role, method: "cards" } });
+      // A twin's chat session is allowed only as a calibration visit, made in the same transaction.
+      const visit = await db.$transaction(async (tx) => {
+        const session = await tx.interviewSession.create({ data: {
+          orgId: org.org.id, userId: org.trainer.id, agentId: org.twin.id, shareCode: crypto.randomUUID(), personaSlug: "p", personaVersion: 1,
+          agentSlug: org.twin.slug, agentVersion: 1, status: "completed", mode: "chat",
+        } });
+        await tx.twinCalibration.create({ data: { sessionId: session.id, createdByUserId: org.trainer.id, runId: run.id } });
+        return session;
+      });
+      for (let i = 0; i < 10; i++) {
+        await db.calibrationAnswer.create({ data: {
+          runId: run.id, itemKey: String(i), position: i, question: `CANARY-QUESTION-${i}`, reply: `CANARY-REPLY-${i}`, sessionId: visit.id, answeredAt: new Date(), config: {}, fingerprint: "f",
+          verdicts: { create: { judgeUserId: org.trainer.id, judgeRole: role, rating: i < off ? "off" : "like", reasons: i < off ? ["advice"] : [], ...(i < off ? { correction: `CANARY-CORRECTION-${i}`, correctionSource: "typed" } : {}) } },
+        } });
+      }
+      await db.calibrationRun.update({ where: { id: run.id }, data: { status: "complete", completedAt: new Date() } });
+    };
+    try {
+      await pack("coach", 2);
+      await pack("team", 5);
+      const first = (await read("listCalibrations", { twin: org.twin.slug })).body;
+      expect(JSON.stringify(first)).not.toMatch(/CANARY-/);
+      expect(first.scores).toEqual([{ twin: { name: expect.any(String), slug: org.twin.slug }, packsDone: 1, packsNeeded: 6, accuracy: null }]);
+      // Pack visits are not listed again as calls.
+      expect(first.calls).toEqual([]);
+      expect((first.packs as { test: boolean; off: number; complete: boolean }[]).map((p) => [p.test, p.off, p.complete]).sort()).toEqual([[false, 2, true], [true, 5, true]]);
+      for (let i = 0; i < 5; i++) await pack("coach", 2);
+      const ready = (await read("listCalibrations")).body;
+      expect((ready.scores as { accuracy: number | null; packsDone: number }[])[0]).toMatchObject({ packsDone: 6, accuracy: 80 });
+    } finally {
+      await db.twinCalibration.deleteMany({ where: { run: { orgId: org.org.id } } });
+      await db.calibrationRun.deleteMany({ where: { orgId: org.org.id } });
+    }
+  });
 });
