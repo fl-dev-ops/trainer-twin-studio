@@ -38,7 +38,7 @@ export default defineEval({
 
     // twin: settings only, never the details tool
     const twinAsk = await pending(await t.send("Turn on screen share for the Silver Compass twin skill. Nothing else.", { headers }));
-    assert(prompts(twinAsk).some((p) => p.startsWith('Change twin "Silver Compass"') && /preScreenshare/.test(p)), `twin card: ${prompts(twinAsk)} | ${twinAsk.reply}`);
+    assert(prompts(twinAsk).some((p) => p.startsWith('Change twin "Silver Compass"') && /pre screenshare → on/.test(p)), `twin card: ${prompts(twinAsk)} | ${twinAsk.reply}`);
     const twin = await approveAll(twinAsk);
     twin.expectOk();
     twin.calledTool("twin_settings_update", { count: 1 });
@@ -48,10 +48,10 @@ export default defineEval({
     // roleplay: an upload (Settings) and the PDF viewer (Tools) are two parts, two cards
     const rpAsk = await pending(await t.send("For the Orchard Follow-up role play, let learners upload their CV before the call and show it in the PDF viewer.", { headers }));
     const rpPrompts = prompts(rpAsk);
-    assert(rpPrompts.some((p) => p.startsWith('Change role play "Orchard Follow-up"') && /preUpload/.test(p)), `settings card: ${rpPrompts} | ${rpAsk.reply}`);
+    assert(rpPrompts.some((p) => p.startsWith('Change role play "Orchard Follow-up"') && /pre upload → on/.test(p)), `settings card: ${rpPrompts} | ${rpAsk.reply}`);
     assert(rpPrompts.some((p) => /tool preview/.test(p)), `tools card: ${rpPrompts} | ${rpAsk.reply}`);
     // The upload title wasn't given: the card must mark it as the copilot's suggestion.
-    assert(rpPrompts.some((p) => /uploadTitle → "[^"]*" \(suggested\)/.test(p) || !/uploadTitle/.test(p)), `Expected a suggested upload title to be marked: ${rpPrompts}`);
+    assert(rpPrompts.some((p) => /upload title → .+ \(suggested\)/.test(p) || !/upload title/.test(p)), `Expected a suggested upload title to be marked: ${rpPrompts}`);
     const rp = await approveAll(rpAsk);
     rp.expectOk();
     rp.calledTool("roleplay_settings_update", { count: 1 });
