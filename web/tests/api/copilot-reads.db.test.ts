@@ -23,8 +23,9 @@ describe.skipIf(!localMinutesDb)("Copilot reads: privacy contract (real Postgres
     room: `ROOM-${crypto.randomUUID()}`,
     cv: `Canary_CV_${crypto.randomUUID()}.pdf`,
     otherOrgWords: `other-org-transcript-${crypto.randomUUID()}`,
+    visitorWords: `visitor-words-${crypto.randomUUID()}`,
   };
-  let sessionId = "", otherSessionId = "";
+  let sessionId = "", otherSessionId = "", visitorSessionId = "";
 
   beforeAll(async () => {
     process.env.SCENARIO_INGEST_SECRET = secret;
@@ -45,10 +46,12 @@ describe.skipIf(!localMinutesDb)("Copilot reads: privacy contract (real Postgres
     await setTwinPublic(org, { publicAccess: { enabled: true, maxSeconds: 300 }, widget: { allowedOrigins: [canary.origin], welcome: "Hi", accentColor: "#123456" } });
     const bot = await db.agent.findFirstOrThrow({ where: { orgId: org.org.id, kind: "BOT" }, select: { id: true, slug: true } });
     // A website visitor: self-reported name, IP hash and the site they came from (both must never be read).
-    await org.session({
+    visitorSessionId = (await org.session({
+      transcript: [{ role: "user", text: canary.visitorWords }], feedbackNote: canary.visitorWords,
+      report: { summary: canary.visitorWords, summaryTags: ["Pricing"], focusNextTime: canary.visitorWords, generatedAt: new Date().toISOString(), keyMoments: [] },
       userId: null, anonymousId: canary.visitorId, anonymousName: "Website Visitor", anonymousIpHash: canary.ip,
       embedOrigin: canary.origin, chargesOrg: true, allowedSeconds: 300, agentId: bot.id, agentSlug: bot.slug,
-    });
+    })).id;
     otherSessionId = (await other.session({ transcript: [{ role: "user", text: canary.otherOrgWords }] })).id;
   });
   afterAll(async () => {
@@ -92,6 +95,15 @@ describe.skipIf(!localMinutesDb)("Copilot reads: privacy contract (real Postgres
     expect(sessions.find((s) => s.id !== sessionId)).toMatchObject({ learner: "Website Visitor", kind: "bot" });
     expect(detail).toMatchObject({ hasRecording: true, learnerFeedback: "Good one." });
     expect((detail.transcript as { turns: unknown[] }).turns).toHaveLength(2);
+  });
+
+  test("a website visitor's session is listed, but nothing they said is read", async () => {
+    const { status, body } = await read("readSession", { id: visitorSessionId });
+    expect(status).toBe(200);
+    expect(leaks(body)).toEqual([]);
+    expect(body).toMatchObject({ visitor: true, learner: "Website Visitor", kind: "bot" });
+    expect(body.transcript).toBeUndefined();
+    expect(body.learnerFeedback).toBeUndefined();
   });
 
   test("another org's session is not found, not listed, not read", async () => {

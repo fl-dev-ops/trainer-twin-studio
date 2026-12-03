@@ -1,6 +1,7 @@
 "use client";
 
 import type { ComponentProps, CSSProperties } from "react";
+import { studioPath } from "@/lib/copilot-links";
 import { useEffect, useRef, useState } from "react";
 import type { Route } from "next";
 import Image from "next/image";
@@ -240,7 +241,21 @@ type TodoItem = {
   priority: "high" | "medium" | "low";
   status: "pending" | "in_progress" | "completed" | "cancelled";
 };
-const SAFE_MARKDOWN_COMPONENTS = {
+/** A link in a reply: the studio's own pages open; any other address is plain text (lib/copilot-links.ts). */
+function ReplyLink({ href, children }: ComponentProps<"a">) {
+  const path = studioPath(href, window.location.origin);
+  if (path) return <a href={path} className="font-medium underline underline-offset-2">{children}</a>;
+  const text = typeof children === "string" ? children : null;
+  return (
+    <span>
+      {children}
+      {href && text !== href ? <span className="text-muted-foreground"> ({href})</span> : null}
+    </span>
+  );
+}
+
+export const SAFE_MARKDOWN_COMPONENTS = {
+  a: ReplyLink,
   img: ({ alt }: ComponentProps<"img">) => (
     <span className="text-xs text-muted-foreground">
       [Image omitted{alt ? `: ${alt}` : ""}]

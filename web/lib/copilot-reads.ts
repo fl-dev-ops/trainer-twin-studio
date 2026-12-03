@@ -13,7 +13,8 @@ import { isSessionReport, type SessionReport } from "@/lib/session-report";
  *
  * - Learners are named, never identified by email (not even masked). No name means "Unnamed learner", never the email
  *   the dash falls back to. Name filters match names only, so the model can't test whether an email exists.
- * - Transcripts and feedback notes are read in full, one session per call.
+ * - Learners' transcripts and feedback notes are read in full, one session per call. A website visitor's (no account,
+ *   on a public bot) are never read: no transcript, report or feedback, only that the session happened.
  * - Never: secrets and codes (share codes, tokens, activation keys, API keys), recordings or links to them, files a
  *   learner uploaded or their names, IP hashes, the embedding website, billing (any of it), team members' emails, or
  *   another organization's data (every query is scoped by the org the web proxy authenticated, never by the model).
@@ -114,7 +115,12 @@ export function transcriptTurns(transcript: unknown, otherSpeaker: string) {
   });
 }
 
+/** Said in place of a website visitor's words, which the copilot never reads. */
+export const VISITOR_NOTE = "A website visitor's chat: what they said (transcript, report quotes, feedback) can't be read from the copilot. Open it in the studio to read it.";
+
 export function sessionDetail(row: DetailRow, fromTurn = 1) {
+  // A website visitor (no account) on a public bot: anyone can type there, so their words never reach the model.
+  if (!row.user) return { ...sessionSummary(row), hasRecording: Boolean(row.s3AudioKey || row.audioEgressId || row.videoEgressId), visitor: true, note: VISITOR_NOTE };
   const report = isSessionReport(row.report) ? row.report : null;
   const turns = transcriptTurns(row.transcript, row.agent.kind === "ROLEPLAY" ? "role play" : "twin");
   const start = Math.max(1, Math.min(fromTurn, Math.max(1, turns.length)));
