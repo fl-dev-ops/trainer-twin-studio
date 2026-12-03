@@ -484,9 +484,11 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
    * Mid-call files, as in the learner's session: staged in a tray, each uploaded and linked to this session, then sent
    * to the twin together (it reads each by ID), so it answers once about all of them.
    */
+  const isEnding = useCallback(() => endingRef.current, []);
   const tray = useStagedAttachments({
     sessionId: phase === "live" ? connection?.sessionId ?? null : null,
     onSend: say,
+    ending: isEnding,
     onUploaded: (doc, file) => setAttachedFiles((map) => new Map(map).set(doc.id, { name: doc.name, mediaType: file.type || null })),
   });
 

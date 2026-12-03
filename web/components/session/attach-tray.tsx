@@ -23,9 +23,11 @@ export const stagedMessage = (docs: { id: string; name: string }[]) => docs.map(
  * session as it's picked, then all of them go to the twin as one message, on Send or once no file has been added for
  * a few seconds. So the twin answers once, about all of them, instead of starting on the first while she adds more.
  */
-export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded }: {
+export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded, ending }: {
   /** Null while the call isn't live: nothing can be attached. */
   sessionId: string | null;
+  /** True from the moment End starts (read synchronously): nothing staged is sent while the call is being saved. */
+  ending?: () => boolean;
   shareCode?: string | null;
   onSend: (message: string) => Promise<void>;
   /** Each file once it's uploaded and linked (e.g. to show it as a card in the transcript). */
@@ -65,14 +67,14 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
   /** Sends every uploaded file as one message; waits while any is still uploading. */
   const send = useCallback(async () => {
     const staged = filesRef.current;
-    if (!sessionRef.current || staged.some((file) => !file.doc)) return;
+    if (!sessionRef.current || ending?.() || staged.some((file) => !file.doc)) return;
     updateFiles(() => []);
     setSendAt(null);
     const docs = staged.flatMap((file) => (file.doc ? [file.doc] : []));
     if (!docs.length) return;
     await onSend(stagedMessage(docs));
     toast.success(docs.length === 1 ? `${docs[0].name} sent to your twin` : `${docs.length} files sent to your twin`);
-  }, [onSend, updateFiles]);
+  }, [onSend, updateFiles, ending]);
 
   useEffect(() => {
     if (sendAt === null) return;
@@ -87,7 +89,7 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
 
   const upload = async (key: string, file: File, forSession: string) => {
     /** Still staged, for the same call: false once it was removed or the call ended. */
-    const wanted = () => sessionRef.current === forSession && filesRef.current.some((staged) => staged.key === key);
+    const wanted = () => sessionRef.current === forSession && !ending?.() && filesRef.current.some((staged) => staged.key === key);
     try {
       const doc = await uploadFile(file, { purpose: "during", shareCode });
       if (!wanted()) return;
@@ -112,7 +114,7 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
   /** Stages picked files (up to `MAX_ATTACH` waiting at once), each checked and uploaded on its own. */
   const add = (picked: File[]) => {
     const forSession = sessionRef.current;
-    if (!forSession || !picked.length) return;
+    if (!forSession || ending?.() || !picked.length) return;
     const room = MAX_ATTACH - filesRef.current.length;
     if (picked.length > room) toast.error(`Up to ${MAX_ATTACH} files at a time`);
     const accepted = picked.slice(0, Math.max(0, room)).flatMap((file) => {
