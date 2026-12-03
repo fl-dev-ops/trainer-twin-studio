@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { useCopilotHandoff } from "@/components/copilot/panel";
+import { useCopilotEnabled, useCopilotHandoff } from "@/components/copilot/panel";
 import { encodeCopilotMessage } from "@/lib/copilot-message";
 import { DotsIcon, GRADIENTS, LearnerAvatars } from "@/components/library-card-parts";
 import {
@@ -243,9 +243,11 @@ function CreateSkillDialog({ personaSlug }: { personaSlug: string | null }) {
 
 /** Full Twin Agents library page (beta `page--twin-profile`). */
 export function TwinAgentsPage({ data, personaSlug = null }: { data: TwinOutputs["agents"]["list"]; personaSlug?: string | null }) {
+  // Twin skills are built by the copilot: an org without it (org flag) has no Create new.
+  const copilot = useCopilotEnabled();
   return (
     <PageContainer>
-      <PageHeader icon={SetupIcon} title="Twin Agents" actions={<CreateSkillDialog personaSlug={personaSlug} />} />
+      <PageHeader icon={SetupIcon} title="Twin Agents" actions={copilot ? <CreateSkillDialog personaSlug={personaSlug} /> : undefined} />
 
       {/* Only when there's a main twin; otherwise the page starts with the skill twins. */}
       {data.twins.length ? (

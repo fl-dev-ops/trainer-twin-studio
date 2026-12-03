@@ -20,10 +20,12 @@ let failItems = false;
 let skillSources: Row[] = [];
 const s3 = new Map<string, string>();
 
+/** The copilot is per org (lib/org.ts parseCopilotEnabled): these orgs have it. */
+const COPILOT_ON = JSON.stringify({ copilot: true });
 const fakeDb = {
   organization: {
     findUnique: async ({ where }: { where: { id: string } }) =>
-      ({ org1: { id: "org1", slug: "acme" }, org2: { id: "org2", slug: "other" } })[where.id] ?? null,
+      ({ org1: { id: "org1", slug: "acme", metadata: COPILOT_ON }, org2: { id: "org2", slug: "other", metadata: COPILOT_ON } })[where.id] ?? null,
   },
   persona: {
     findFirst: async ({ where }: { where: { orgId: string; isOwn?: boolean; slug: string | { equals: string; mode: string } } }) => {

@@ -17,7 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import type { ToolSettings } from "@/lib/agent-tools";
 import { INTRO_VIDEO_MAX_BYTES, type BeforeSettings } from "@/lib/context-upload";
-import { useCopilotHandoff } from "@/components/copilot/panel";
+import { useCopilotEnabled, useCopilotHandoff } from "@/components/copilot/panel";
 import { encodeCopilotMessage } from "@/lib/copilot-message";
 import { roleplayClient } from "@/lib/roleplay/client";
 import type { RoleplayOutputs } from "@/lib/roleplay/trpc";
@@ -94,6 +94,8 @@ export function RoleplayBriefEditPage({ slug, brief, before: initialBefore, intr
 }) {
   const router = useRouter();
   const handOff = useCopilotHandoff();
+  // Without the copilot (org flag) the script is read-only here.
+  const copilot = useCopilotEnabled();
   const refresh = useRefresh();
   const initial = { title: brief.title, learnerBrief: brief.learnerBrief, limit: brief.limit };
   const [form, setForm] = useState(initial);
@@ -185,7 +187,7 @@ export function RoleplayBriefEditPage({ slug, brief, before: initialBefore, intr
       <div className="mt-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="m-0 text-title-m leading-7 font-semibold tracking-title">Edit role play</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Change the basics here. Ask the copilot to change the script.</p>
+          <p className="mt-1 text-sm text-muted-foreground">{copilot ? "Change the basics here. Ask the copilot to change the script." : "Change the basics here."}</p>
         </div>
         <Button variant="secondary" nativeButton={false} render={<Link href={dashRoute(`/talk?agent=${encodeURIComponent(slug)}`)} />}>
           <Play data-icon="inline-start" /> Try it
@@ -233,6 +235,7 @@ export function RoleplayBriefEditPage({ slug, brief, before: initialBefore, intr
 
         <TabsContent value="script">
           <div className="flex flex-col gap-10">
+            {copilot ? (
             <PageSection title="Change the script with the copilot" description="Describe what you want to change in the conversation.">
               <form className="flex flex-col gap-3" onSubmit={(event) => {
                 event.preventDefault();
@@ -253,6 +256,7 @@ export function RoleplayBriefEditPage({ slug, brief, before: initialBefore, intr
                 </div>
               </form>
             </PageSection>
+            ) : null}
             <PageSection title="Current script">
               <div className={cn(SECTION_CARD, "px-5 py-4")}>
                 <ScriptView script={brief.script} />

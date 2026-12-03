@@ -25,7 +25,7 @@ const vectors: { orgId: string; slug: string; version: number; items: unknown[] 
 const knowledgeDocs: { id: string; title: string; s3MarkdownKey: string; updatedAt: Date }[] = [];
 
 const fakeDb = {
-  organization: { findUnique: async () => ({ id: "org1", slug: "acme" }) },
+  organization: { findUnique: async () => ({ id: "org1", slug: "acme", metadata: JSON.stringify({ copilot: true }) }) },
   persona: {
     findFirst: async ({ where }: { where: Row & { slug: { equals: string } } }) => {
       personaWhere = where;

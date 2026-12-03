@@ -97,6 +97,8 @@ const Context = createContext<CopilotPanelContext | null>(null);
 
 /** The copilot panel's state; null outside the studio shell (full-screen flows), where there is no panel. */
 export const useCopilotPanel = () => useContext(Context);
+/** Whether this org has the copilot: the shell mounts the panel only for orgs with the flag (components/app-shell.tsx). */
+export const useCopilotEnabled = () => useContext(Context) !== null;
 
 /**
  * Hand a request to the copilot: in the panel beside this page when there is one, else on the full page (home).

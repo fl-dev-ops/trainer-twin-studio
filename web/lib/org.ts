@@ -11,7 +11,7 @@ import { crossHostRoute, dashRoute } from "@/lib/routes";
 export { isStudioRole, LEARNER_ROLE, STUDIO_ROLES, type OrgRole } from "@/lib/roles";
 
 /** hideRoleplay: org metadata flag for twin-only orgs; hideTwin: the mirror, for role-play-only orgs (no Twin menus or pages). */
-export type SessionOrg = { id: string; slug: string; accentColor: string | null; hideRoleplay?: boolean; hideTwin?: boolean; bots?: boolean };
+export type SessionOrg = { id: string; slug: string; accentColor: string | null; hideRoleplay?: boolean; hideTwin?: boolean; bots?: boolean; copilot?: boolean };
 export type TrainerOrg = SessionOrg & {
   role: string;
   user: { id: string; name: string; email: string };
@@ -102,6 +102,11 @@ export function parseBotsEnabled(metadata: string | null): boolean {
   return orgMetadata(metadata).bots === true;
 }
 
+/** `{ "copilot": true }` in the org metadata: the org has the studio copilot (Home, beside pages, building with it); off for every other org (set per org). */
+export function parseCopilotEnabled(metadata: string | null): boolean {
+  return orgMetadata(metadata).copilot === true;
+}
+
 /**
  * The signed-in person's current organization (pickMembership), any role.
  * Null when unauthenticated or not yet part of an organization.
@@ -116,6 +121,7 @@ export async function getSessionOrg(): Promise<SessionOrg | null> {
     hideRoleplay: parseHideRoleplay(member.organization.metadata),
     hideTwin: parseHideTwin(member.organization.metadata),
     bots: parseBotsEnabled(member.organization.metadata),
+    copilot: parseCopilotEnabled(member.organization.metadata),
   };
 }
 
@@ -136,6 +142,7 @@ export async function studioOrg(): Promise<TrainerOrg> {
     hideRoleplay: parseHideRoleplay(member.organization.metadata),
     hideTwin: parseHideTwin(member.organization.metadata),
     bots: parseBotsEnabled(member.organization.metadata),
+    copilot: parseCopilotEnabled(member.organization.metadata),
     role: member.role,
     user: { id: session.user.id, name: session.user.name, email: session.user.email },
   };

@@ -128,17 +128,20 @@ function Brand() {
   );
 }
 
-/** hideRoleplay: a twin-only org gets no Role play group; hideTwin: a role-play-only org gets no Twin group; bots: only orgs with bots see Bots. */
+/** hideRoleplay: a twin-only org gets no Role play group; hideTwin: a role-play-only org gets no Twin group; bots: only orgs with bots see Bots; copilot: only orgs with the copilot see Home. */
 export function AppSidebar({
   hideRoleplay = false,
   hideTwin = false,
   bots = false,
+  copilot = false,
   orgs = [],
   orgId = null,
 }: {
   hideRoleplay?: boolean;
   hideTwin?: boolean;
   bots?: boolean;
+  /** The org has the copilot: Home is its page; off, there is no Home. */
+  copilot?: boolean;
   orgs?: SwitchableOrg[];
   orgId?: string | null;
 }) {
@@ -161,24 +164,26 @@ export function AppSidebar({
       <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
         <nav aria-label="Sections" className="flex flex-col gap-4">
           {/* Home: the copilot on the whole screen. The floating button opens it beside any page; this is its own page. */}
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <SidebarMenu className="gap-1">
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    render={<Link href={dashRoute("/")} />}
-                    isActive={pathname === "/"}
-                    aria-current={pathname === "/" ? "page" : undefined}
-                    tooltip="Home"
-                    variant="nav"
-                  >
-                    <HomeIcon />
-                    <span>Home</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
+          {copilot ? (
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu className="gap-1">
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      render={<Link href={dashRoute("/")} />}
+                      isActive={pathname === "/"}
+                      aria-current={pathname === "/" ? "page" : undefined}
+                      tooltip="Home"
+                      variant="nav"
+                    >
+                      <HomeIcon />
+                      <span>Home</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ) : null}
           {groups.map((group) => (
             <SidebarGroup key={group.label}>
               <SidebarGroupLabel>{group.label}</SidebarGroupLabel>

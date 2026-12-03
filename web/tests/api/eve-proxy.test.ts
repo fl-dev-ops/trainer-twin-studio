@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 
-const actor = { id: "org", slug: "acme", name: "Acme", role: "admin", accentColor: null, user: { id: "trainer", name: "Trainer", email: "trainer@example.com" } };
+const actor = { id: "org", slug: "acme", name: "Acme", role: "admin", accentColor: null, copilot: true, user: { id: "trainer", name: "Trainer", email: "trainer@example.com" } };
 let owner = { orgId: actor.id, userId: actor.user.id };
 const lookup = mock(async (_input: unknown) => owner);
 mock.module("@/lib/org", () => ({ getTrainerOrg: async () => actor }));
@@ -24,6 +24,15 @@ test.each(["info", "health", "cron", "dev", "session-extra", ""])("Eve proxy rej
   const response = await call(path ? [path] : []); expect(response.status).toBe(404);
   expect(await response.json()).toEqual({ ok: false, error: "Session not found." });
   expect(upstream).not.toHaveBeenCalled(); expect(lookup).not.toHaveBeenCalled();
+});
+test("Eve proxy: an org without the copilot (org flag) reaches nothing", async () => {
+  actor.copilot = false;
+  try {
+    const response = await call(["session", "own-session", "stream"]); expect(response.status).toBe(404);
+    expect(upstream).not.toHaveBeenCalled(); expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    actor.copilot = true;
+  }
 });
 test("Eve proxy forwards /session/<own id>/stream with server credentials and preserves stream and query", async () => {
   const response = await call(["session", "own-session", "stream"]); expect(response.status).toBe(200);
