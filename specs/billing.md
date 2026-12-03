@@ -4,15 +4,18 @@
 > [Credits](credits.md) (spending), [Payments](payments.md) (phase 1 Razorpay purchases, off) and
 > [People](people.md) (who gets which email) must agree with it. Agreed 11 Nov 2026 (`plans/billing-phase-2.md`);
 > phase 3 (Razorpay collects the money, `plans/billing-phase-3.md`) adds online payment: rules 27–35.
+> **Auto-renew, agreed 4 Dec 2026** (`plans/subscription-autorenew.md`; lab results in
+> `plans/subscription-autorenew-lab.md`): rules 36–52, and changes to rules 2, 4, 7, 15 and 20 marked *auto-renew*.
 
 ## Who uses it
 
 | Actor | What they do here |
 | --- | --- |
-| Org admin / team (studio) | Fill in billing details; pay invoices (Pay now); buy minute packs on a paid plan; see and download invoices and receipts. |
+| Org admin / team (studio) | Fill in billing details; pay invoices (Pay now); buy minute packs on a paid plan; see and download invoices and receipts. *Auto-renew:* turn auto-renew on or off and change its card. |
 | Learner | Nothing: never sees billing. A paused org stops their calls. |
 | TrainerTwin staff | In Meteroid: make an org's plan and subscription (the upgrade), mark payments made outside Razorpay, give free credits, cancel a paid plan, keep the company's details and the LUT ARN. |
 | Meteroid | Issues every invoice, renews the Paid plan monthly, grants a pack's credits when its invoice is paid, tells the app by webhook. |
+| Razorpay | Collects payments (payment links, phase 3). *Auto-renew:* keeps the card for auto-renew and charges it on each renewal day, retries failed charges, lets the customer change the card. Never issues invoices or emails customers. |
 
 ## Words used here
 
@@ -25,6 +28,9 @@
 | Due date | The invoice's due date in Meteroid (2 days after it's issued for the Paid plan). An invoice is **overdue** from 00:00 UTC the day after its due date. |
 | Paused | `OrgBilling.pausedAt` is set: a Paid renewal is overdue. |
 | Receipt | The app's PDF saying an invoice was paid (rule 22). |
+| Billing currency | *Auto-renew:* the currency an org is billed in, from its billing country (rule 36): INR in India, USD elsewhere unless a region has its own. Its plan, invoices, packs and auto-renew all use it. |
+| Auto-renew | *Auto-renew:* a Razorpay subscription that charges the org's saved card on each renewal day, for the same amount and currency as its Meteroid plan (`BillingAutoRenew`). |
+| Auto charge | *Auto-renew:* one payment Razorpay took for auto-renew (`BillingAutoCharge`), and the renewal invoice it settled, if any. |
 
 ## Rules
 
@@ -35,10 +41,12 @@
 2. **Paid plans are per org, made in Meteroid.** Trial is the one plan every org has. A paid plan is made by staff in
    Meteroid for one org (a `CUSTOM` plan, e.g. "Olga – $300/month", tax included, with its own payment terms), and
    only that org is ever on it: no org sees another org's plan or price. Plans include no credits. All invoices are in
-   **USD**. Choosing and switching between plans in the app is future work (issue #19).
+   **USD** (*auto-renew:* in the org's billing currency, rule 36). Choosing and switching between plans in the app is
+   future work (issue #19).
 3. **Credits come only from minute packs and grants** (staff, the 30-credit trial grant). A plan never adds credits.
-4. **Minute pack: 100 credits for $25, tax included.** One purchase is 1 to 10 packs; the invoice total is $25 ×
-   packs, or 1 cent less when GST rounding can't land on it exactly (CGST and SGST are rounded separately), never more. Its credits expire 365 days after the pack's invoice is issued.
+4. **Minute pack: 100 credits, tax included: $25 for USD orgs, ₹2,500 for INR orgs** (*auto-renew:* the org's
+   billing currency, rule 36). One purchase is 1 to 10 packs; the invoice total is the pack price × packs, or one
+   cent / paisa less when GST rounding can't land on it exactly (CGST and SGST are rounded separately), never more. Its credits expire 365 days after the pack's invoice is issued.
 
 ### Who and what
 
@@ -50,7 +58,8 @@
    **state when the country is India** (one of India's GST states, with its code); for India an optional GSTIN (15
    characters, the GST format, its first two digits equal to the state's code), elsewhere an optional tax number (up
    to 50 characters), shown on invoices as "TRN" for the UAE and "Tax ID" elsewhere; 1 to 5 billing emails; a phone number with its country code (`+` then 8 to 15 digits: Razorpay
-   needs it for card payments in USD). Anything else is refused (400) with the field's problem.
+   needs it for card payments in USD). Anything else is refused (400) with the field's problem. *Auto-renew:* the country
+   also sets the billing currency (rule 36).
 8. **Saving billing details** updates the Meteroid customer first (name, address, tax number, billing emails and tax),
    then the app's copy. When Meteroid can't be reached, nothing is saved and the person is told to try again (502);
    when it refuses, nothing is saved and they're told to contact TrainerTwin (502). Meteroid prints no state, so the state and its code go on the address's second line.
@@ -84,7 +93,8 @@
 14. **Reminder:** on the day before the due date (from 00:00 UTC to the end of that day), if it's still unpaid, one
     "due tomorrow" email. Never on another day.
 15. **Pause:** when a renewal of the org's **current** Paid subscription becomes overdue unpaid, the org is paused (one "plan paused" email, and a banner across
-    the studio). Only renewals pause; an unpaid upgrade, pack or `other` invoice never does.
+    the studio). Only renewals pause; an unpaid upgrade, pack or `other` invoice never does. *Auto-renew:* while
+   auto-renew is still retrying the card, it waits (rule 45).
 16. **A paused org** can't start voice calls (admin, team or learner: refused with 403 and a message saying why and
     what to do), can't give credits to learners, and so can't add new learners either (they come with starting
     credits, [People](people.md) rule 9; refused with 403; someone who already had their starting credits in this org
@@ -107,7 +117,8 @@
 
 20. **Marking paid:** a Razorpay payment (card, or bank transfer through Razorpay) marks its invoice paid
     automatically (rules 29–31). A payment made outside Razorpay is marked paid by staff in Meteroid. The app never
-    prints bank details: an invoice without a payment link says to reply to the email for one.
+    prints bank details: an invoice without a payment link says to reply to the email for one. *Auto-renew:* an auto-renew
+    charge marks its renewal invoice paid too (rule 41).
 21. **Emails** come only from the app, from `billing@trainertwin.com` (reply-to `support@trainertwin.com`), to the
     org's billing emails (the org admin when there are none). Meteroid's own customer emails are off in every tenant.
 
@@ -182,6 +193,81 @@
 35. **Phase 1 credit purchases** (a Razorpay link or invoice tied to a `CreditPurchase`) keep working through the same
     webhook, unchanged.
 
+### Auto-renew (agreed 4 Dec 2026)
+
+Built on the lab results in `plans/subscription-autorenew-lab.md`. Razorpay keeps the card and charges it; Meteroid
+still issues every invoice; the app matches the two and sends every email.
+
+#### Currency
+
+36. **Billing currency comes from the billing country:** India → **INR**; every other country → **USD**, unless
+    TrainerTwin has added that country's own currency (a short list kept in the app; none at first). Indian cards can
+    only renew in INR (any bank, any network); international cards renew in USD or a local currency.
+37. **One currency per org:** saving billing details sets the Meteroid customer's currency. Staff make the org's plan
+    in that currency; packs use the minute price Meteroid has for it. The app refuses (409) to adopt a subscription,
+    request a pack or turn on auto-renew when the customer's, the plan's or the Razorpay plan's currency differ, and
+    logs it for staff. A country change that would change the currency is refused while the org is on Paid ("contact
+    TrainerTwin to change your billing currency").
+
+#### Turning it on and off
+
+38. **Who and when:** admin or team of a **Paid** org that isn't paused, with billing details saved, whose plan is
+    monthly or longer. Trial orgs: "available on the Paid plan". Auto-renew is optional; without it everything works
+    as today (Pay now).
+39. **Turn on:** the app makes (once per org and price) a Razorpay plan with the same amount, currency and period as
+    the org's Meteroid plan, and a Razorpay subscription for it: first charge on the org's **next renewal day**,
+    1,200 charges at most, Razorpay's customer emails and SMS off. Razorpay's checkout saves the card with a small
+    refundable check. When Razorpay confirms it, the Billing page shows "Auto-renew on · card ending 4242 · next
+    charge <amount> on <date>", and one "Auto-renew is on" email goes out. A started but unfinished checkout changes
+    nothing and can be restarted.
+40. **Turn off:** cancels the Razorpay subscription at once (nothing more is charged); the plan continues and its
+    renewals go back to Pay now. One "Auto-renew is off" email. It can be turned on again (a new card check).
+
+#### Each renewal
+
+41. **A charge settles one invoice:** a Razorpay auto-renew payment that is captured counts only for the org whose
+    subscription it is. It settles that org's **oldest unpaid renewal of its current Paid subscription** with
+    **exactly the same total and currency**. Then, once per Razorpay payment: the charge is recorded (its payment id is
+    unique) **before** the Meteroid invoice is marked paid with that payment id as the reference, and rules 11, 17
+    and 21 follow as for any paid invoice (rule 29). Meteroid accepts the same payment twice, so our record is the
+    only guard.
+42. **A charge before its invoice** (Razorpay charges at 00:00 India time, which can be before Meteroid issues the
+    invoice) is kept as **unapplied** and settles the invoice as soon as it is recorded (webhook, workflow or daily
+    check).
+43. **A charge that matches nothing** (another amount or currency, e.g. after a staff price change; or nothing unpaid
+    after a day) settles nothing, is recorded as `mismatch` and is logged for staff to refund by hand (as rule 31).
+44. **No double payment:** while auto-renew is on and can still pay a renewal (before its charge day, or while
+    Razorpay is retrying), that invoice gets **no payment link**: the issued email says "We'll charge card ending
+    4242 on <date>; nothing to do", the PDF and the Billing page show no Pay now. No "due tomorrow" reminder for it.
+    The paid email says "Plan renewed: <amount> charged to card ending 4242".
+
+#### When a charge fails
+
+45. **Retries:** when Razorpay can't charge the card, one "We couldn't charge your card" email with **Update card**,
+    and a banner. Razorpay retries once a day for 3 days; updating the card retries at once. The org is **not paused**
+    meanwhile, even past the invoice's due date.
+46. **Retries used up** (Razorpay halts the subscription): the invoice falls back to today's flow: it gets its payment
+    link (rule 27), and the org is paused at once if it's past due (rules 15–17), with the "plan paused" email.
+    Auto-renew shows "stopped: update your card"; updating the card makes it charge the **next** renewal again (this
+    one is paid with Pay now).
+47. **Change card:** any time, through Razorpay's checkout. The Billing page shows the new card's network and last
+    four digits. The app never stores card numbers.
+48. **Stopped from outside** (the bank or the cardholder cancels the card's mandate, or the card expires and
+    Razorpay cancels): one "Auto-renew stopped" email with a button to set it up again; renewals go back to Pay now.
+
+#### Keeping the two in step
+
+49. **Plan ended** (rule 18): the app cancels the org's Razorpay subscription at once.
+50. **Price change:** staff change the org's Meteroid plan. The org's Razorpay subscription moves to a new Razorpay
+    plan at the end of its current cycle (staff script; Indian cards allow no other time). Until then a charge that
+    no longer matches is a `mismatch` (rule 43) and that renewal is paid with Pay now.
+51. **Webhooks** (Razorpay's signed webhook, as rule 29): subscription authenticated, activated, charged, pending,
+    halted, cancelled, completed, updated, paused, resumed. Each changes the org's auto-renew state once; repeats
+    change nothing.
+52. **Daily check** (rule 25) also, for every org with auto-renew: reads the Razorpay subscription and its recent
+    payments, records missed charges and settles them (rules 41–43), repairs the shown state and card, and cancels
+    Razorpay subscriptions whose Meteroid subscription ended. A charge settled late never sends a second email.
+
 ## Checks (must always hold; `web/scripts/check-billing.ts`)
 
 - Every `paid` org has a paid subscription id; every `trial` org with a paid subscription id has an unpaid `upgrade`
@@ -194,5 +280,10 @@
   $0 older than an hour whose org has a phone has a payment link.
 - Every paid invoice has had its "paid" email; every invoice that isn't void its "issued" email (allowing an hour for
   a running workflow; the daily check sends any a dead workflow left).
+
+- Auto-renew: every org's plan, Meteroid customer and active Razorpay plan share one currency; every
+  `applied` auto charge settled exactly one paid invoice, and no invoice was settled by two; no unpaid renewal with
+  auto-renew active has a payment link before its subscription halted; no Razorpay subscription is active for an org
+  whose Paid subscription ended; no `unapplied` charge is older than a day.
 
 Run in the test suites, in every release rehearsal, and after every release.
