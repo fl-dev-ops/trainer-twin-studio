@@ -1,12 +1,11 @@
-"use client";
+import { redirect } from "next/navigation";
+import { CopilotHome } from "@/components/copilot/home";
+import { getSessionOrg } from "@/lib/org";
+import { dashRoute } from "@/lib/routes";
 
-import dynamic from "next/dynamic";
-
-const CopilotChat = dynamic(
-  () => import("@/components/copilot-chat").then((module) => module.CopilotChat),
-  { ssr: false, loading: () => <main className="min-h-0 flex-1 bg-background" aria-busy="true" /> },
-);
-
-export default function HomePage() {
-  return <CopilotChat />;
+/** Home: the copilot on the whole screen, for orgs with the copilot. Others start at their first section. */
+export default async function HomePage() {
+  const org = await getSessionOrg();
+  if (!org?.copilot) redirect(org?.hideTwin ? dashRoute("/roleplay") : dashRoute("/twin"));
+  return <CopilotHome />;
 }

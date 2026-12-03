@@ -33,7 +33,7 @@ export function minutesFixture() {
       await db.$transaction(async (tx) => {
         for (const user of [learner, trainer]) await tx.user.create({ data: { ...user, emailVerified: true } });
         // Bots on (org metadata flag) so bot tests run; tests/lib/unified-agents covers an org without them.
-        await tx.organization.create({ data: { ...org, metadata: JSON.stringify({ bots: true }), createdAt: new Date(), members: { create: [
+        await tx.organization.create({ data: { ...org, metadata: JSON.stringify({ bots: true, copilot: true }), createdAt: new Date(), members: { create: [
           { id: `${trainer.id}-member`, userId: trainer.id, role: "admin", createdAt: new Date() },
           ...(learnerMember ? [{ id: `${learner.id}-member`, userId: learner.id, role: "user", createdAt: new Date() }] : []),
         ] } } });

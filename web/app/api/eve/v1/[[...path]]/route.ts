@@ -41,6 +41,8 @@ async function proxy(request: Request, { params }: Params) {
   if (!origin || !secret) return Response.json({ error: "Copilot is not configured" }, { status: 503 });
   const org = await getTrainerOrg();
   if (!org) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  // The copilot is per org (org metadata flag): off, nothing reaches it.
+  if (!org.copilot) return notFound();
 
   const segments = (await params).path ?? [];
   // Only the copilot's own session paths (specs/api.md rule 6): not info, health, cron or dev routes.

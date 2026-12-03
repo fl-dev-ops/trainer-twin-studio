@@ -31,6 +31,17 @@ describe.skipIf(!localMinutesDb)("Copilot least-privilege boundary (real Postgre
   }
   const action = (name: string, fields: Record<string, unknown> = {}) => call("studio", { action: name, ...fields });
 
+  test("an org without the copilot (org flag) is refused on all five routes", async () => {
+    const enabled = await db.organization.findUniqueOrThrow({ where: { id: org.org.id }, select: { metadata: true } });
+    await db.organization.update({ where: { id: org.org.id }, data: { metadata: JSON.stringify({ bots: true }) } });
+    try {
+      for (const route of Object.keys(routes) as (keyof typeof routes)[]) expect((await call(route, { action: "context" })).status).toBe(403);
+    } finally {
+      await db.organization.update({ where: { id: org.org.id }, data: { metadata: enabled.metadata } });
+    }
+    expect((await action("context")).status).toBe(200);
+  });
+
   test("all five routes require the service credential AND current enabled studio membership", async () => {
     const member = `${org.learner.id}-member`;
     await db.member.update({ where: { id: member }, data: { role: "team" } });

@@ -37,7 +37,7 @@ const phrase = `cedar-${crypto.randomUUID().slice(0, 8)}`;
 try {
   await db.$transaction(async (tx) => {
     await tx.user.create({ data: { id: user, email: `${user}@example.com`, name: "QA Trainer", emailVerified: true } });
-    await tx.organization.create({ data: { id: org, slug: org, name: "Persona QA", createdAt: new Date(), members: { create: { id: `${org}-member`, role: "admin", userId: user, createdAt: new Date() } } } });
+    await tx.organization.create({ data: { id: org, slug: org, name: "Persona QA", metadata: JSON.stringify({ copilot: true }), createdAt: new Date(), members: { create: { id: `${org}-member`, role: "admin", userId: user, createdAt: new Date() } } } });
     await tx.voice.create({ data: { id: voice, orgId: org, name: "Granite Demo", kind: "cloned", status: "ready", s3AudioKey: `fixture/${org}/tts-voices/${voice}/reference.wav` } });
     const persona = await tx.persona.create({ data: { orgId: org, slug: "qa-trainer", name: "QA Trainer", isOwn: true, data: {} } });
     await tx.user.create({ data: { id: learner, name: "Riley Example", email: `${learner}@example.com`, emailVerified: true } });

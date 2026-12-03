@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { useCopilotEnabled } from "@/components/copilot/panel";
 import { AudioLines, BarChart3, Pencil, Play, Search, UserPlus } from "lucide-react";
 import { RoleplayIcon } from "@/components/icons";
 import { DotsIcon, GRADIENTS, LearnerAvatars } from "@/components/library-card-parts";
@@ -119,6 +120,8 @@ function ScenarioCard({ scenario, index }: { scenario: Scenario; index: number }
 /** Scenarios: the role-play library (reference pageRoleplay), in the /twin style. */
 export function RoleplayLibraryPage({ scenarios }: { scenarios: Scenario[] }) {
   const [query, setQuery] = useState("");
+  // The copilot writes new role plays: without it (org flag) there is no New.
+  const copilot = useCopilotEnabled();
   const q = query.trim().toLowerCase();
   const shown = q
     ? scenarios.filter((s) => `${s.name} ${s.description ?? ""} ${s.personas.map((p) => p.name).join(" ")} ${s.client.name}`.toLowerCase().includes(q))
@@ -146,7 +149,7 @@ export function RoleplayLibraryPage({ scenarios }: { scenarios: Scenario[] }) {
               className="w-36 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
             />
           </label>
-          <Link
+          {copilot ? <Link
             href={dashRoute("/roleplay/new")}
             className="inline-flex h-8 items-center gap-2 rounded-full bg-(--brand) px-3.5 text-body-s leading-5 font-medium text-white transition-colors hover:bg-brand-hover"
           >
@@ -154,7 +157,7 @@ export function RoleplayLibraryPage({ scenarios }: { scenarios: Scenario[] }) {
               <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" />
             </svg>
             New
-          </Link>
+          </Link> : null}
         </div>
       </header>
 

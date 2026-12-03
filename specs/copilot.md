@@ -8,7 +8,8 @@ The permission policy above supersedes the older implementation notes below wher
 
 | Role | Access |
 | --- | --- |
-| Org admin (`admin`) and team (`team`) | Same Copilot access, scoped to their enabled Studio organization. They can read knowledge and approve content changes. |
+| Org admin (`admin`) and team (`team`) of an org with the copilot | Same Copilot access, scoped to their enabled Studio organization. They can read knowledge and approve content changes. |
+| Any member of an org without the copilot | Nothing: the copilot is per org, `{ "copilot": true }` in the org metadata (`web/lib/org.ts` `parseCopilotEnabled`), off unless set. Without it there is no Home (`/` goes to Twin agents, or Role plays for a role-play-only org), no panel or ⌘J, no Create new twin skill, no New role play, no "Ask the copilot" on a role play's script; the Eve proxy and `/api/copilot/me` answer 404 and every copilot-only internal route (`copilotActor`) 403 (`web/components/app-shell.tsx`, `web/app/dash/page.tsx`; `e2e/copilot-flag.spec.ts`). |
 | Learner (`user`), disabled member, unauthenticated visitor | Cannot use the studio copilot through its identity endpoint or Eve proxy. |
 | Copilot service | Calls Studio actions, knowledge reads, and publishing with a service secret and the session's org and acting trainer. Each route rechecks enabled admin/team membership (`web/lib/copilot-actor.ts`). Approval is enforced by Eve; the service credential remains trusted server-side. |
 | Local developer / deployment operator | Development can use `localDev()`. It does not grant access to Studio; Studio actions require an organization principal and acting trainer. |
