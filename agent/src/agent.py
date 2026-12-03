@@ -267,6 +267,10 @@ def register_silence_cutoff(
             await asyncio.wait_for(handle.wait_for_playout(), timeout=15)
         except Exception as exc:
             logger.warning("Silence goodbye failed room=%s error=%s", agent.room_name, exc)
+        # Another ending (the time limit, the learner's goodbye) may have started while this goodbye played: it owns
+        # the end.
+        if not agent.input_allowed():
+            return
         await end_call()
 
     @session.on("user_state_changed")
@@ -278,6 +282,14 @@ def register_silence_cutoff(
                 pending["task"] = asyncio.create_task(cut())
         elif event.new_state == "speaking" and task is not None:
             logger.info("User spoke in room %s; silence cutoff cancelled", agent.room_name)
+            task.cancel()
+            pending["task"] = None
+
+    @session.on("close")
+    def on_close(_event: Any) -> None:
+        # The session is over by another route: a cutoff still waiting must not speak or end anything.
+        task = pending["task"]
+        if task is not None:
             task.cancel()
             pending["task"] = None
 

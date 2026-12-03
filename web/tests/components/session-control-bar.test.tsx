@@ -20,7 +20,7 @@ const props = {
 
 test("call controls use shared buttons with accessible names and can wrap on narrow screens", () => {
   const html = renderToStaticMarkup(<SessionControlBar {...props} />);
-  for (const name of ["Turn on camera", "Unmute microphone", "Chat", "Attach a file", "End session"]) {
+  for (const name of ["Turn on camera", "Unmute microphone", "Chat", "Attach files (up to 4)", "End session"]) {
     expect(html).toContain(`aria-label="${name}"`);
   }
   expect(html).toContain('title="Enable audio"');

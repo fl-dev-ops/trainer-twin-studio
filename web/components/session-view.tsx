@@ -595,7 +595,8 @@ export function SessionView({
   useLeaveWarning(connected && !ended);
   const attachInput = useRef<HTMLInputElement>(null);
   /** Mid-call files: staged in a tray, then sent to the twin together (it reads each by ID), so it answers once. */
-  const tray = useStagedAttachments({ sessionId: connection?.sessionId ?? null, shareCode: sessionCode, onSend: handleSendMessage });
+  // Only while the call is live: when it ends, anything still staged is dropped rather than sent to a closed room.
+  const tray = useStagedAttachments({ sessionId: connected && !ended ? connection?.sessionId ?? null : null, shareCode: sessionCode, onSend: handleSendMessage });
 
   const handleSurface = useCallback((nextSurface: AgentSurface) => {
     const nextKey = nextSurface?.key ?? null;

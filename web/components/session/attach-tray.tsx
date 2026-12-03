@@ -34,11 +34,28 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
   const [files, setFiles] = useState<Staged[]>([]);
   const [sendAt, setSendAt] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
-  // The latest list, for the timer and the uploads that finish later.
-  const filesRef = useRef(files);
+  // The latest list, kept in step with every change (not after a render), so two quick adds, or a remove then Send,
+  // see each other: the timer and late uploads read it too.
+  const filesRef = useRef<Staged[]>([]);
+  const updateFiles = useCallback((update: (current: Staged[]) => Staged[]) => {
+    const next = update(filesRef.current);
+    filesRef.current = next;
+    setFiles(next);
+    return next;
+  }, []);
+  // The call the staged files belong to. When it ends (or another starts), the tray empties and uploads still in
+  // flight are dropped: nothing staged for one call is sent after it, or into the next.
+  const sessionRef = useRef(sessionId);
+  const [trayFor, setTrayFor] = useState(sessionId);
+  if (trayFor !== sessionId) {
+    setTrayFor(sessionId);
+    setFiles([]);
+    setSendAt(null);
+  }
   useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
+    sessionRef.current = sessionId;
+    filesRef.current = [];
+  }, [sessionId]);
 
   const restartTimer = () => {
     setSendAt(Date.now() + SEND_AFTER_MS);
@@ -48,15 +65,14 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
   /** Sends every uploaded file as one message; waits while any is still uploading. */
   const send = useCallback(async () => {
     const staged = filesRef.current;
-    if (staged.some((file) => !file.doc)) return;
-    filesRef.current = [];
-    setFiles([]);
+    if (!sessionRef.current || staged.some((file) => !file.doc)) return;
+    updateFiles(() => []);
     setSendAt(null);
     const docs = staged.flatMap((file) => (file.doc ? [file.doc] : []));
     if (!docs.length) return;
     await onSend(stagedMessage(docs));
     toast.success(docs.length === 1 ? `${docs[0].name} sent to your twin` : `${docs.length} files sent to your twin`);
-  }, [onSend]);
+  }, [onSend, updateFiles]);
 
   useEffect(() => {
     if (sendAt === null) return;
@@ -69,28 +85,34 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
     return () => clearInterval(timer);
   }, [sendAt, send]);
 
-  const upload = async (key: string, file: File) => {
+  const upload = async (key: string, file: File, forSession: string) => {
+    /** Still staged, for the same call: false once it was removed or the call ended. */
+    const wanted = () => sessionRef.current === forSession && filesRef.current.some((staged) => staged.key === key);
     try {
       const doc = await uploadFile(file, { purpose: "during", shareCode });
-      const linked = await fetch(`/api/sessions/${encodeURIComponent(sessionId ?? "")}/documents`, {
+      if (!wanted()) return;
+      const linked = await fetch(`/api/sessions/${encodeURIComponent(forSession)}/documents`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ documentId: doc.id }),
       });
       const result = await linked.json().catch(() => null);
       if (!linked.ok) throw new Error(result?.error ?? "Could not attach the file");
+      if (!wanted()) return;
       onUploaded?.({ id: doc.id, name: doc.name }, file);
-      setFiles((prev) => prev.map((staged) => (staged.key === key ? { ...staged, doc: { id: doc.id, name: doc.name } } : staged)));
+      updateFiles((current) => current.map((staged) => (staged.key === key ? { ...staged, doc: { id: doc.id, name: doc.name } } : staged)));
     } catch (error) {
+      if (!wanted()) return;
       // Only this file: the others still go.
       toast.error(`${file.name}: ${error instanceof Error ? error.message : "Could not attach the file"}`);
-      setFiles((prev) => prev.filter((staged) => staged.key !== key));
+      if (!updateFiles((current) => current.filter((staged) => staged.key !== key)).length) setSendAt(null);
     }
   };
 
   /** Stages picked files (up to `MAX_ATTACH` waiting at once), each checked and uploaded on its own. */
   const add = (picked: File[]) => {
-    if (!sessionId || !picked.length) return;
+    const forSession = sessionRef.current;
+    if (!forSession || !picked.length) return;
     const room = MAX_ATTACH - filesRef.current.length;
     if (picked.length > room) toast.error(`Up to ${MAX_ATTACH} files at a time`);
     const accepted = picked.slice(0, Math.max(0, room)).flatMap((file) => {
@@ -102,15 +124,13 @@ export function useStagedAttachments({ sessionId, shareCode, onSend, onUploaded 
       return [{ key: crypto.randomUUID(), file }];
     });
     if (!accepted.length) return;
-    setFiles((prev) => [...prev, ...accepted.map(({ key, file }) => ({ key, name: file.name }))]);
+    updateFiles((current) => [...current, ...accepted.map(({ key, file }) => ({ key, name: file.name }))]);
     restartTimer();
-    for (const { key, file } of accepted) void upload(key, file);
+    for (const { key, file } of accepted) void upload(key, file, forSession);
   };
 
   const remove = (key: string) => {
-    const rest = filesRef.current.filter((file) => file.key !== key);
-    setFiles(rest);
-    if (!rest.length) setSendAt(null);
+    if (!updateFiles((current) => current.filter((file) => file.key !== key)).length) setSendAt(null);
   };
 
   return { files, secondsLeft, uploading: files.some((file) => !file.doc), add, remove, send };

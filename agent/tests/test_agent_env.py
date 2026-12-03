@@ -219,14 +219,17 @@ async def test_silence_cutoff_says_goodbye_then_ends_and_speaking_resets_it():
 
     class Session:
         def __init__(self):
-            self.callback = None
+            self.handlers = {}
             self.said: list[str] = []
 
-        def on(self, _event):
+        def on(self, event):
             def register(callback):
-                self.callback = callback
+                self.handlers[event] = callback
                 return callback
             return register
+
+        def callback(self, event):
+            self.handlers["user_state_changed"](event)
 
         def say(self, text, *, allow_interruptions):
             self.said.append(text)
@@ -269,18 +272,18 @@ async def test_nudge_with_a_speech_handle_lets_the_silence_cutoff_run_too():
 
     class Session:
         def __init__(self):
-            self.callbacks = []
+            self.callbacks: dict[str, list] = {}
             self.replies: list[str] = []
             self.said: list[str] = []
 
-        def on(self, _event):
+        def on(self, event):
             def register(callback):
-                self.callbacks.append(callback)
+                self.callbacks.setdefault(event, []).append(callback)
                 return callback
             return register
 
         def emit(self, event):
-            for callback in self.callbacks:
+            for callback in self.callbacks.get("user_state_changed", []):
                 callback(event)  # as livekit's emitter: one raising stops the rest
 
         def generate_reply(self, *, instructions):
@@ -304,3 +307,60 @@ async def test_nudge_with_a_speech_handle_lets_the_silence_cutoff_run_too():
     await asyncio.sleep(0.05)
     assert session.replies == [agent.USER_INACTIVE_SIGNAL]
     assert session.said == ["bye"] and ended == [True]
+
+
+class _CutoffSession:
+    """A session stub for the silence cutoff: handlers by event, a goodbye that can run a hook while it plays."""
+
+    def __init__(self, during_goodbye=None):
+        self.handlers = {}
+        self.said: list[str] = []
+        self.during_goodbye = during_goodbye
+
+    def on(self, event):
+        def register(callback):
+            self.handlers[event] = callback
+            return callback
+        return register
+
+    def say(self, text, *, allow_interruptions):
+        self.said.append(text)
+        hook = self.during_goodbye
+
+        class Handle:
+            async def wait_for_playout(self):
+                if hook:
+                    hook()
+
+        return Handle()
+
+
+async def test_silence_cutoff_leaves_the_end_to_another_ending_that_started_during_its_goodbye():
+    allowed = {"value": True}
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: allowed["value"])
+    session = _CutoffSession(during_goodbye=lambda: allowed.update(value=False))  # e.g. the time limit hits
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.01)
+    session.handlers["user_state_changed"](SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.05)
+    assert session.said == ["bye"] and ended == []
+
+
+async def test_silence_cutoff_is_cancelled_when_the_session_closes():
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: True)
+    session = _CutoffSession()
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.03)
+    session.handlers["user_state_changed"](SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.01)
+    session.handlers["close"](SimpleNamespace())
+    await asyncio.sleep(0.06)
+    assert session.said == [] and ended == []
