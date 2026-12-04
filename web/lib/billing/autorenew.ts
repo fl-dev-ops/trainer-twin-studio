@@ -3,6 +3,7 @@ import { Prisma, type BillingAutoRenew } from "@/lib/generated/prisma/client";
 import { sendAutoRenewEmail, type AutoRenewEmailArgs } from "@/lib/email";
 import { isBillingCurrency } from "@/lib/billing/currency";
 import { getInvoiceRaw, getSubscription, markInvoicePaid } from "@/lib/billing/meteroid";
+import { MeteroidError } from "@/lib/meteroid";
 import { formatMoney } from "@/lib/billing/pricing";
 import { cardLabel, PAYING_STATUSES } from "@/lib/billing/autorenew-state";
 import { BillingError, billingOf, detailsOf, invoiceOverdue, LIVE_SUBSCRIPTION, locked, recipients, shortDay, syncInvoice, viaMeteroid } from "@/lib/billing/billing";
@@ -83,7 +84,14 @@ export async function turnOnAutoRenew(orgId: string, userId: string) {
       throw new BillingError("Auto-renew is already on.", 409);
     }
 
-    const sub = await viaMeteroid("reading your plan", () => getSubscription(billing.paidSubscriptionId!));
+    const sub = await getSubscription(billing.paidSubscriptionId).catch((error: unknown) => {
+      // Not there at all: no retry helps (staff to check the org's subscription in Meteroid). Anything else: try again.
+      if (error instanceof MeteroidError && error.status === 404) {
+        console.error(`[autorenew] ${orgId}: paid subscription ${billing.paidSubscriptionId} not found in Meteroid`);
+        throw new BillingError("We couldn't find your plan in our billing system. Contact TrainerTwin.", 409);
+      }
+      return viaMeteroid("reading your plan", () => Promise.reject(error));
+    });
     if (!LIVE_SUBSCRIPTION.includes(sub.status) || !sub.renewsOn) throw new BillingError("Your plan has no next renewal to charge. Contact TrainerTwin.", 409);
     const cycle = sub.period ? CYCLES[sub.period] : undefined;
     if (!cycle) throw new BillingError("Auto-renew isn't available for your plan's billing period. Contact TrainerTwin.", 409);

@@ -157,6 +157,16 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
       .toEqual([{ status: "ended", endReason: "not_started" }, { status: "created", endReason: null }]);
   });
 
+  test("a Paid subscription Meteroid doesn't have says so (not \"couldn't be reached\")", async () => {
+    await paidOrg();
+    outside.use(http.get("https://meteroid.test/api/v1/subscriptions/:id", () => HttpResponse.json({ code: "NOT_FOUND", message: "Resource not found" }, { status: 404 })));
+    const log = console.error; console.error = () => {};
+    try {
+      await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: "We couldn't find your plan in our billing system. Contact TrainerTwin." });
+    } finally { console.error = log; }
+    expect(plans).toEqual([]);
+  });
+
   test("rule 37: a plan billed in another currency than the org's can't auto-renew", async () => {
     await paidOrg();
     await db.orgBilling.update({ where: { orgId: f.org.id }, data: { currency: "INR" } });
