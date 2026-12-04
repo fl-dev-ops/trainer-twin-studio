@@ -375,7 +375,7 @@ const EVENT_FOR_STATUS: Record<string, AutoRenewEvent> = {
  * Rule 52, per org: reads the live auto-renew's Razorpay subscription and its charges, records and settles missed
  * charges, repairs the state, ends it if the plan ended, and turns day-old unsettled charges into mismatches.
  */
-export async function syncAutoRenew(orgId: string, now = new Date()) {
+export async function syncAutoRenew(orgId: string, now = new Date(), options: { light?: boolean } = {}) {
   let repaired = 0;
   const billing = await db.orgBilling.findUnique({ where: { orgId }, select: { paidSubscriptionId: true } });
   const live = await liveOf(orgId);
@@ -383,15 +383,23 @@ export async function syncAutoRenew(orgId: string, now = new Date()) {
     if (await endAutoRenewForPlan(orgId)) repaired++;
   } else if (live) {
     const state = await fetchSubscription(live.razorpaySubscriptionId);
-    for (const charge of await subscriptionInvoices(live.razorpaySubscriptionId)) {
-      if (charge.status !== "paid" || !charge.payment_id) continue;
-      if (await db.billingAutoCharge.findUnique({ where: { id: charge.payment_id } })) continue;
+    // Light (the Billing page waiting for the card to be saved): Razorpay's state only, one call.
+    const charges = options.light && live.status === "created" && state.status === "created" ? [] : await subscriptionInvoices(live.razorpaySubscriptionId);
+    let card: RazorpayPayment | null = null;
+    for (const charge of charges) {
+      if (!charge.payment_id) continue;
+      const known = await db.billingAutoCharge.findUnique({ where: { id: charge.payment_id } });
+      if (known && live.cardLast4) continue;
       const payment = await fetchPaymentWithCard(charge.payment_id).catch(() => null);
+      if (!payment) continue;
+      card ??= payment.card?.last4 ? payment : null; // newest first: the card it charges now
       // The card check when the subscription starts later is refunded, so never "captured": not a renewal charge.
-      if (!payment || payment.status !== "captured") continue;
+      if (known || charge.status !== "paid" || payment.status !== "captured") continue;
       await recordCharge(live, payment);
       repaired++;
     }
+    // A card saved while no webhook reached us (or before the first charge): shown from its payment.
+    if (!live.cardLast4 && card) await saveCard(live.id, card);
     const event = EVENT_FOR_STATUS[state.status];
     if (event && state.status !== live.status && !(state.status === "active" && live.status === "active")) {
       await autoRenewEvent(event, state, null);

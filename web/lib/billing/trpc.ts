@@ -62,7 +62,7 @@ export const billingRouter = t.router({
   /** Back from Razorpay's page, or polling while it's open: Razorpay's answer now, without waiting for its webhook. */
   autoRenewRefresh: studioProcedure.mutation(async ({ ctx }) => {
     try {
-      await syncAutoRenew(ctx.user.orgId);
+      await syncAutoRenew(ctx.user.orgId, new Date(), { light: true });
     } catch (error) {
       console.error(`[billing] auto-renew refresh ${ctx.user.orgId}:`, error instanceof Error ? error.message : error);
     }

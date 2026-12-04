@@ -19,8 +19,9 @@ import { api } from "@/lib/api";
 type AutoRenew = { status: "created" | "on" | "retrying" | "stopped" | "paused"; card: string | null; amount: string; nextChargeAt: string | null; checkoutUrl: string | null } | null;
 
 const QUERY = ["billing.overview"];
-const POLL_MS = 4_000;
-const POLL_FOR_MS = 5 * 60_000;
+/** Asking Razorpay while its page is open: not too often (Razorpay limits the rate of calls). */
+const POLL_MS = 10_000;
+const POLL_FOR_MS = 3 * 60_000;
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 const message = (error: unknown) => (error instanceof Error ? error.message : "Something went wrong. Try again.");
 
