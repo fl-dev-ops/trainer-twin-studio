@@ -88,8 +88,8 @@ export function SessionControlBar({
             disabled={attaching}
             variant="ghost"
             iconOnly
-            aria-label="Attach a file"
-            title="Attach a file"
+            aria-label="Attach files (up to 4)"
+            title="Attach files (up to 4)"
           >
             {attaching ? <LoaderCircle className="animate-spin" /> : <Paperclip />}
           </Button>

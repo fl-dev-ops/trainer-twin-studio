@@ -210,3 +210,157 @@ async def test_on_session_end_sends_transcript(monkeypatch):
     monkeypatch.setattr(agent, "post_completion_webhook", fake_post)
     await agent.on_session_end(Ctx())
     assert sent["transcript"] == [{"role": "trainer", "text": "Tell me about a project.", "spokenAt": 1234500}]
+
+
+async def test_silence_cutoff_says_goodbye_then_ends_and_speaking_resets_it():
+    class Handle:
+        async def wait_for_playout(self):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.handlers = {}
+            self.said: list[str] = []
+
+        def on(self, event):
+            def register(callback):
+                self.handlers[event] = callback
+                return callback
+            return register
+
+        def callback(self, event):
+            self.handlers["user_state_changed"](event)
+
+        def say(self, text, *, allow_interruptions):
+            self.said.append(text)
+            return Handle()
+
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    session = Session()
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: True)
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.05)
+
+    # Away, then the learner speaks before the cutoff: nothing ends.
+    session.callback(SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.01)
+    session.callback(SimpleNamespace(new_state="speaking"))
+    await asyncio.sleep(0.08)
+    assert session.said == [] and ended == []
+
+    # Away again; the twin's nudge (listening) doesn't reset it: goodbye, then the end.
+    session.callback(SimpleNamespace(new_state="away"))
+    session.callback(SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.08)
+    assert session.said == ["bye"] and ended == [True]
+
+
+def test_silence_goodbye_matches_the_agent():
+    assert agent.silence_goodbye_line({"agent_kind": "ROLEPLAY"}) == agent.ROLEPLAY_SILENCE_GOODBYE_LINE
+    assert agent.silence_goodbye_line({"agent_kind": "TWIN"}) == agent.SILENCE_GOODBYE_LINE
+    assert agent.SILENCE_CUTOFF_SECONDS == 120.0 and agent.USER_AWAY_SECONDS == 60.0
+
+
+async def test_nudge_with_a_speech_handle_lets_the_silence_cutoff_run_too():
+    """generate_reply returns a SpeechHandle (no coroutine): the nudge mustn't raise, so later handlers still run."""
+    class Handle:
+        async def wait_for_playout(self):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.callbacks: dict[str, list] = {}
+            self.replies: list[str] = []
+            self.said: list[str] = []
+
+        def on(self, event):
+            def register(callback):
+                self.callbacks.setdefault(event, []).append(callback)
+                return callback
+            return register
+
+        def emit(self, event):
+            for callback in self.callbacks.get("user_state_changed", []):
+                callback(event)  # as livekit's emitter: one raising stops the rest
+
+        def generate_reply(self, *, instructions):
+            self.replies.append(instructions)
+            return Handle()
+
+        def say(self, text, *, allow_interruptions):
+            self.said.append(text)
+            return Handle()
+
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    session = Session()
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: True)
+    agent.register_inactivity_nudge(session, trainer)
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.02)
+    session.emit(SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.05)
+    assert session.replies == [agent.USER_INACTIVE_SIGNAL]
+    assert session.said == ["bye"] and ended == [True]
+
+
+class _CutoffSession:
+    """A session stub for the silence cutoff: handlers by event, a goodbye that can run a hook while it plays."""
+
+    def __init__(self, during_goodbye=None):
+        self.handlers = {}
+        self.said: list[str] = []
+        self.during_goodbye = during_goodbye
+
+    def on(self, event):
+        def register(callback):
+            self.handlers[event] = callback
+            return callback
+        return register
+
+    def say(self, text, *, allow_interruptions):
+        self.said.append(text)
+        hook = self.during_goodbye
+
+        class Handle:
+            async def wait_for_playout(self):
+                if hook:
+                    hook()
+
+        return Handle()
+
+
+async def test_silence_cutoff_leaves_the_end_to_another_ending_that_started_during_its_goodbye():
+    allowed = {"value": True}
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: allowed["value"])
+    session = _CutoffSession(during_goodbye=lambda: allowed.update(value=False))  # e.g. the time limit hits
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.01)
+    session.handlers["user_state_changed"](SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.05)
+    assert session.said == ["bye"] and ended == []
+
+
+async def test_silence_cutoff_is_cancelled_when_the_session_closes():
+    trainer = SimpleNamespace(opening_complete=True, room_name="room-1", input_allowed=lambda: True)
+    session = _CutoffSession()
+    ended: list[bool] = []
+
+    async def end_call():
+        ended.append(True)
+
+    agent.register_silence_cutoff(session, trainer, end_call, goodbye="bye", wait=0.03)
+    session.handlers["user_state_changed"](SimpleNamespace(new_state="away"))
+    await asyncio.sleep(0.01)
+    session.handlers["close"](SimpleNamespace())
+    await asyncio.sleep(0.06)
+    assert session.said == [] and ended == []
