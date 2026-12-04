@@ -373,8 +373,8 @@ export async function syncAutoRenew(orgId: string, now = new Date()) {
       if (charge.status !== "paid" || !charge.payment_id) continue;
       if (await db.billingAutoCharge.findUnique({ where: { id: charge.payment_id } })) continue;
       const payment = await fetchPaymentWithCard(charge.payment_id).catch(() => null);
-      // The card check when the subscription starts later is refunded: not a renewal charge.
-      if (!payment || payment.status !== "captured" || payment.amount !== live.amount) continue;
+      // The card check when the subscription starts later is refunded, so never "captured": not a renewal charge.
+      if (!payment || payment.status !== "captured") continue;
       await recordCharge(live, payment);
       repaired++;
     }

@@ -105,7 +105,7 @@ export async function recordFees(paymentId: string) {
       taxInr: payment.tax ?? undefined,
       method: payment.method ?? undefined,
       international: payment.international,
-      paidAt: new Date(payment.created_at * 1000),
+      paidAt: Number.isFinite(payment.created_at) ? new Date(payment.created_at * 1000) : undefined,
     },
   });
 }

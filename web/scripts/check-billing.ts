@@ -9,6 +9,10 @@
 import { db } from "@/lib/db";
 
 const OVERDUE = `i.status = 'unpaid' and i."dueDate" < (now() at time zone 'utc')::date`;
+/** The renewal `i` is one auto-renew will charge (lib/billing/autorenew-state.ts payingAutoRenew; rules 44–45). */
+const AUTO_PAYS = `exists (select 1 from "BillingAutoRenew" r where r."orgId" = i."orgId" and r."meteroidSubscriptionId" = i."subscriptionId"
+                    and r.status in ('authenticated', 'active', 'pending') and i.kind = 'renewal'
+                    and coalesce(i."periodStart", i."issuedAt") >= r."firstChargeAt" - interval '2 days')`;
 
 export const BILLING_CHECKS = [
   {
@@ -28,10 +32,11 @@ export const BILLING_CHECKS = [
             and (b.plan <> 'paid' or not exists (select 1 from "BillingInvoice" i where i."orgId" = b."orgId" and i.kind = 'renewal' and ${OVERDUE}))`,
   },
   {
-    rule: "no unpaused paid org has an overdue renewal of its current subscription (allowing the 00:15 UTC check)",
+    rule: "no unpaused paid org has an overdue renewal of its current subscription (allowing the 00:15 UTC check; auto-renew retrying: 4 days more)",
     sql: `select count(*)::int as n from "OrgBilling" b where b.plan = 'paid' and b."pausedAt" is null
             and exists (select 1 from "BillingInvoice" i where i."orgId" = b."orgId" and i.kind = 'renewal' and i."subscriptionId" = b."paidSubscriptionId"
-                        and i.status = 'unpaid' and i."dueDate" < (now() at time zone 'utc')::date - 1)`,
+                        and i.status = 'unpaid' and i."dueDate" < (now() at time zone 'utc')::date - 1
+                        and not (${AUTO_PAYS} and i."dueDate" >= (now() at time zone 'utc')::date - 5))`,
   },
   {
     rule: "every invoice copy belongs to a billed org and is above $0",
@@ -44,10 +49,38 @@ export const BILLING_CHECKS = [
                  or not exists (select 1 from "BillingPayment" p where p.id = i."razorpayPaymentId" and p.status = 'applied'))`,
   },
   {
-    rule: "every unpaid invoice older than an hour whose org has a phone has a payment link",
+    rule: "every unpaid invoice older than an hour whose org has a phone has a payment link (unless auto-renew pays it)",
     sql: `select count(*)::int as n from "BillingInvoice" i join "OrgBilling" b on b."orgId" = i."orgId"
-            where i.status = 'unpaid' and i."paymentLinkId" is null
+            where i.status = 'unpaid' and i."paymentLinkId" is null and not ${AUTO_PAYS}
               and i."createdAt" < (now() at time zone 'utc') - interval '1 hour' and coalesce(b."billingDetails"->>'phone', '') <> ''`,
+  },
+  {
+    rule: "no unpaid renewal auto-renew pays has a payment link made after auto-renew was turned on (rule 44)",
+    sql: `select count(*)::int as n from "BillingInvoice" i where i.status = 'unpaid' and i."paymentLinkId" is not null and ${AUTO_PAYS}
+            and i."updatedAt" > (select max(r."createdAt") from "BillingAutoRenew" r where r."orgId" = i."orgId")`,
+  },
+  {
+    rule: "every paid org's latest plan invoice, and its live auto-renew, are in its billing currency (rules 36–37)",
+    sql: `select count(*)::int as n from "OrgBilling" b where b.plan = 'paid' and (
+            exists (select 1 from "BillingAutoRenew" r where r."orgId" = b."orgId" and r.status <> 'ended' and r.currency <> b.currency)
+            or b.currency <> coalesce((select i.currency from "BillingInvoice" i where i."orgId" = b."orgId" and i."subscriptionId" = b."paidSubscriptionId"
+                                       and i.kind in ('upgrade', 'renewal') and i.status <> 'void' order by i."issuedAt" desc limit 1), b.currency))`,
+  },
+  {
+    rule: "every applied auto-renew charge settled one paid invoice, as its Razorpay payment (rule 41)",
+    sql: `select count(*)::int as n from "BillingAutoCharge" c left join "BillingInvoice" i on i.id = c."invoiceId"
+            where c.status = 'applied' and (i.id is null or i."razorpayPaymentId" <> c.id
+              or (i.status <> 'paid' and c."appliedAt" < (now() at time zone 'utc') - interval '1 hour'))`,
+  },
+  {
+    rule: "no live auto-renew follows a subscription that isn't its org's Paid subscription (rule 49)",
+    sql: `select count(*)::int as n from "BillingAutoRenew" r join "OrgBilling" b on b."orgId" = r."orgId"
+            where r.status <> 'ended' and r."meteroidSubscriptionId" is distinct from b."paidSubscriptionId"
+              and r."updatedAt" < (now() at time zone 'utc') - interval '1 day'`,
+  },
+  {
+    rule: "no auto-renew charge is left unsettled for more than a day (then it's a mismatch to refund; rule 43)",
+    sql: `select count(*)::int as n from "BillingAutoCharge" c where c.status = 'unapplied' and c."chargedAt" < (now() at time zone 'utc') - interval '25 hours'`,
   },
   {
     rule: "every invoice older than an hour had its issued email, and every paid one its paid email",

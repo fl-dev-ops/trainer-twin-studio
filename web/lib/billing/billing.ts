@@ -238,6 +238,12 @@ export async function syncInvoice(invoiceId: string, orgId?: string | null, paid
   const org = orgId ?? (await orgOfCustomer(invoice.customerId));
   if (!org) return null;
   const row = await recordInvoice(invoice, org);
+  // Rule 42: a renewal arriving after its auto-renew charge is settled by it now (so it's paid before its emails).
+  if (row?.kind === "renewal" && row.status === "unpaid" && (await db.billingAutoCharge.count({ where: { orgId: org, status: "unapplied" } }))) {
+    const { applyCharges } = await import("@/lib/billing/autorenew"); // dynamic: autorenew imports this module
+    const applied = (await applyCharges(org)).some((result) => result.status === "applied" && result.invoiceId === row!.id);
+    if (applied) return db.billingInvoice.findUnique({ where: { id: row.id } }); // applyCharges started its workflows
+  }
   if (row) await startInvoiceWorkflows(row, paid);
   return row;
 }
@@ -485,6 +491,11 @@ export async function receiptPdf(row: BillingInvoice) {
 async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null) {
   const field = EMAIL_FIELD[event];
   if (row[field]) return false;
+  // Rule 44: paid by auto-renew before its issued email went: one email only, the paid one (with this invoice).
+  if (event === "issued" && (await db.billingAutoCharge.count({ where: { invoiceId: row.id, status: "applied" } }))) {
+    await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
+    return false;
+  }
   // Rule 44: auto-renew will charge this one: no Pay now, and no reminder.
   const auto = row.status === "unpaid" ? await payingAutoRenew(row) : null;
   if (auto && event === "reminder") return false;
