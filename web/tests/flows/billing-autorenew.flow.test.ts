@@ -336,6 +336,12 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     rzpInvoices.set("sub_rzp_1", [{ id: "inv_change", status: "paid", amount: 50, currency: "USD", payment_id: "pay_change", subscription_id: "sub_rzp_1" }]);
     await cardChanged(f.org.id, "pay_change");
     expect(await live()).toMatchObject({ cardNetwork: "Mastercard", cardLast4: "0008" });
+    // A real card-change payment is linked to nothing on Razorpay's side: the checkout's notes name the auto-renew.
+    payments.set("pay_notes", { id: "pay_notes", amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: (await live()).id }, card: { network: "Visa", last4: "1111" } });
+    await cardChanged(f.org.id, "pay_notes");
+    expect(await live()).toMatchObject({ cardNetwork: "Visa", cardLast4: "1111" });
+    payments.set("pay_forged", { id: "pay_forged", amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: "someone-elses" }, card: { network: "Visa", last4: "9999" } });
+    await expect(cardChanged(f.org.id, "pay_forged")).rejects.toMatchObject({ status: 404 });
     // The refunded card check is not a renewal charge: the daily check doesn't record it.
     await applyCharges(f.org.id); await syncAutoRenew(f.org.id);
     expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0);

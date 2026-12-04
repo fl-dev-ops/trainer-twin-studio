@@ -111,6 +111,7 @@ export type RazorpayPayment = {
   method: string | null;
   international: boolean;
   invoice_id?: string | null;
+  notes?: Record<string, string> | unknown[] | null;
   /** With `expand[]=card`: the card's network and last four digits (never the number). */
   card?: { network?: string | null; last4?: string | null } | null;
   /** In INR paise: what the payment came to, Razorpay's fee and the GST on it (once captured). */

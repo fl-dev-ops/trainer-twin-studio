@@ -99,11 +99,12 @@ export function AutoRenewSection({ autoRenew, available, blocked }: { autoRenew:
   async function changeCard() {
     setBusy(true);
     try {
-      const [{ keyId, subscriptionId }, Razorpay] = await Promise.all([api.billing.autoRenewCardChange.mutate(), loadCheckout()]);
+      const [{ keyId, subscriptionId, notes }, Razorpay] = await Promise.all([api.billing.autoRenewCardChange.mutate(), loadCheckout()]);
       new Razorpay({
         key: keyId,
         subscription_id: subscriptionId,
         subscription_card_change: 1,
+        notes,
         name: "TrainerTwin",
         description: "Change the card for auto-renew",
         handler: (response: { razorpay_payment_id?: string }) => {

@@ -157,13 +157,17 @@ async function stopInRazorpay(row: BillingAutoRenew) {
   }
 }
 
-/** For Razorpay's checkout card change (rule 47): the subscription and the public key id. */
+/**
+ * For Razorpay's checkout card change (rule 47): the subscription, the public key id, and the notes the checkout puts
+ * on its payment. Razorpay links a card-change payment to nothing else (no invoice, order or customer), so these
+ * notes are how the payment is known to be this auto-renew's.
+ */
 export async function cardChangeFor(orgId: string) {
   const live = await liveOf(orgId);
   if (!live || live.status === "created") throw new BillingError("Auto-renew isn't on.", 409);
   const keyId = process.env.RAZORPAY_KEY_ID?.trim();
   if (!keyId) throw new BillingError("Card changes aren't available right now.", 503);
-  return { keyId, subscriptionId: live.razorpaySubscriptionId };
+  return { keyId, subscriptionId: live.razorpaySubscriptionId, notes: { autoRenewId: live.id } };
 }
 
 /** The card the customer just saved in checkout (its network and last four digits), if the payment is this subscription's. */
@@ -171,8 +175,10 @@ export async function cardChanged(orgId: string, paymentId: string) {
   const live = await liveOf(orgId);
   if (!live) throw new BillingError("Auto-renew isn't on.", 409);
   const payment = await viaRazorpay("reading the card", () => fetchPaymentWithCard(paymentId));
-  const invoice = payment.invoice_id ? await fetchInvoice(payment.invoice_id).catch(() => null) : null;
-  if (invoice?.subscription_id !== live.razorpaySubscriptionId) throw new BillingError("That payment isn't for your auto-renew.", 404);
+  // The card-change checkout's notes (cardChangeFor); or, for a payment billed on the subscription, its invoice.
+  const notes = payment.notes && !Array.isArray(payment.notes) ? payment.notes : {};
+  const invoice = notes.autoRenewId ? null : payment.invoice_id ? await fetchInvoice(payment.invoice_id).catch(() => null) : null;
+  if (notes.autoRenewId !== live.id && invoice?.subscription_id !== live.razorpaySubscriptionId) throw new BillingError("That payment isn't for your auto-renew.", 404);
   await saveCard(live.id, payment);
   // A card changed while Razorpay was retrying charges the failed renewal at once: its webhook settles it.
   return { ok: true };
