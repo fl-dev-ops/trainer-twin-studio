@@ -24,7 +24,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { api, useApi } from "@/lib/api";
 import { countries, INDIAN_STATES, taxIdLabel, type BillingDetails } from "@/lib/billing/details";
-import { formatMoney, formatUsd } from "@/lib/billing/pricing";
+import { formatMoney } from "@/lib/billing/pricing";
 import { cn } from "@/lib/utils";
 import { dashRoute } from "@/lib/routes";
 
@@ -145,7 +145,7 @@ function PlanSection({ overview }: { overview: Billed }) {
   const [support, setSupport] = useState<string | null>(null);
   const paused = Boolean(overview.pausedAt);
   const paid = overview.plan === "paid";
-  const price = overview.planCents ? `${formatUsd(overview.planCents)} / month, tax included` : "Your paid plan";
+  const price = overview.planCents ? `${formatMoney(overview.planCents, overview.planCurrency)} / month, tax included` : "Your paid plan";
   return (
     <PageSection title="Plan">
       <div className={SECTION_CARD}>
@@ -212,7 +212,7 @@ function AddOnsSection({ overview }: { overview: Billed }) {
       <div className={SECTION_CARD}>
         <SectionRow
           title="Minute packs"
-          detail={blocked ?? `${overview.pack.credits} credits for ${formatUsd(overview.pack.cents)}, tax included. Added when the invoice is paid; they expire a year later.`}
+          detail={blocked ?? `${overview.pack.credits} credits for ${formatMoney(overview.pack.cents, overview.pack.currency)}, tax included. Added when the invoice is paid; they expire a year later.`}
         >
           <Button variant="ghost" render={<Link href={dashRoute("/usage")} />} nativeButton={false}>See usage</Button>
           <Button variant="default" disabled={Boolean(blocked)} onClick={() => setOpen(true)}>Buy credits</Button>
@@ -253,7 +253,7 @@ function BuyPacksDialog({ overview, open, onOpenChange }: { overview: Billed; op
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>Buy credits</DialogTitle>
-          <DialogDescription>{overview.pack.credits} credits a pack, {formatUsd(overview.pack.cents)} each, tax included. 1 credit = 1 minute of practice.</DialogDescription>
+          <DialogDescription>{overview.pack.credits} credits a pack, {formatMoney(overview.pack.cents, overview.pack.currency)} each, tax included. 1 credit = 1 minute of practice.</DialogDescription>
         </DialogHeader>
         <div className="flex items-center justify-between gap-4 py-2">
           <div className="flex items-center gap-2">
@@ -263,7 +263,7 @@ function BuyPacksDialog({ overview, open, onOpenChange }: { overview: Billed; op
           </div>
           <div className="text-right">
             <p className="m-0 text-sm font-medium tabular-nums">{(packs * overview.pack.credits).toLocaleString()} credits</p>
-            <p className="m-0 text-sm text-muted-foreground tabular-nums">{formatUsd(packs * overview.pack.cents)}</p>
+            <p className="m-0 text-sm text-muted-foreground tabular-nums">{formatMoney(packs * overview.pack.cents, overview.pack.currency)}</p>
           </div>
         </div>
         <DialogFooter>

@@ -15,7 +15,8 @@ import {
   voidInvoice,
   type MeteroidInvoice,
 } from "@/lib/billing/meteroid";
-import { formatMoney, MAX_PACKS, PACK_CENTS, PACK_CREDITS, PACK_VALID_DAYS, packPrice } from "@/lib/billing/pricing";
+import { formatMoney, MAX_PACKS, PACK_CREDITS, PACK_VALID_DAYS, packPrice } from "@/lib/billing/pricing";
+import { currencyFor, isBillingCurrency, PACK_PRICES } from "@/lib/billing/currency";
 import { billingDocument, receiptNumber, renderInvoice, renderReceipt } from "@/lib/billing/documents";
 import { closePaymentLink, ensurePaymentLink, reconcilePaymentLink } from "@/lib/billing/razorpay";
 import { orgName } from "@/lib/invite/person-email";
@@ -84,7 +85,22 @@ const shortDay = (date: Date) => date.toLocaleDateString("en-GB", { day: "numeri
 // ---------------------------------------------------------------------------------------------------------------
 // Billing details (rules 6–9)
 
-/** Saves billing details: Meteroid's customer first, then the app's copy. Throws BillingError (400, 404, 502). */
+/**
+ * The currency saving these details bills the org in (rules 36–37). On Trial with no paid subscription coming, it
+ * follows the country. Once the org has a paid subscription (Paid, or an upgrade waiting), its currency stays: a new
+ * country that would bill in another currency is refused (409), and staff move the org. Unchanged country: unchanged.
+ */
+export function currencyAfterSave(billing: Pick<OrgBilling, "plan" | "paidSubscriptionId" | "currency" | "billingDetails">, details: BillingDetails) {
+  const wanted = currencyFor(details.country);
+  if (billing.plan === "trial" && !billing.paidSubscriptionId) return wanted;
+  const before = detailsOf(billing);
+  if (before && currencyFor(before.country) !== wanted && wanted !== billing.currency) {
+    throw new BillingError(`Your plan is billed in ${billing.currency}. To bill in ${wanted}, contact TrainerTwin.`, 409);
+  }
+  return billing.currency;
+}
+
+/** Saves billing details: Meteroid's customer first, then the app's copy. Throws BillingError (400, 404, 409, 502). */
 export async function saveBillingDetails(orgId: string, input: unknown) {
   const parsed = billingDetailsInput.safeParse(input);
   if (!parsed.success) {
@@ -94,8 +110,9 @@ export async function saveBillingDetails(orgId: string, input: unknown) {
   const details = parsed.data;
   return locked(orgId, async (tx) => {
     const billing = await billingOf(orgId, tx);
-    await viaMeteroid("saving billing details", () => patchCustomer(billing.meteroidCustomerId, meteroidCustomerPatch(details)));
-    await tx.orgBilling.update({ where: { orgId }, data: { billingDetails: details as unknown as Prisma.InputJsonValue } });
+    const currency = currencyAfterSave(billing, details);
+    await viaMeteroid("saving billing details", () => patchCustomer(billing.meteroidCustomerId, meteroidCustomerPatch(details, currency)));
+    await tx.orgBilling.update({ where: { orgId }, data: { billingDetails: details as unknown as Prisma.InputJsonValue, currency } });
     return details;
   });
 }
@@ -129,7 +146,8 @@ export async function buyPacks(orgId: string, packs: number, requestId: string) 
     if (!details) throw new BillingError("Add your billing details first: they go on the invoice.", 400);
     if (billing.plan !== "paid") throw new BillingError("Minute packs are available on the Paid plan. Upgrade first.", 409);
     if (billing.pausedAt) throw new BillingError("Your plan is paused: pay the overdue invoice first.", 409);
-    const price = packPrice(packs, taxFor(details).lines);
+    if (!isBillingCurrency(billing.currency)) throw new BillingError(`Minute packs aren't sold in ${billing.currency} yet. Contact TrainerTwin.`, 409);
+    const price = packPrice(packs, taxFor(details).lines, billing.currency);
     const { invoiceId } = await viaMeteroid("creating the pack invoice", () => createPackInvoice({
       customerId: billing.meteroidCustomerId, credits: price.credits, unitPrice: price.unitPrice, expiresAt: packExpiry(), key: `pack-${orgId}-${requestId}`,
     }));
@@ -155,6 +173,11 @@ async function kindOf(invoice: MeteroidInvoice, billing: OrgBilling): Promise<Bi
     let paidSub = invoice.subscriptionId === billing.paidSubscriptionId;
     if (!paidSub && billing.plan === "trial" && !billing.paidSubscriptionId) {
       const sub = await getSubscription(invoice.subscriptionId);
+      // Rule 37: a subscription in another currency than the org's isn't adopted (staff set it up wrong).
+      if (sub.planName !== TRIAL_PLAN && LIVE_SUBSCRIPTION.includes(sub.status) && invoice.currency !== billing.currency) {
+        console.error(`[billing] ${billing.orgId}: subscription ${sub.id} bills in ${invoice.currency}, the org in ${billing.currency}: not adopted, staff to fix`);
+        return "other";
+      }
       if (sub.planName !== TRIAL_PLAN && LIVE_SUBSCRIPTION.includes(sub.status)) {
         await db.orgBilling.updateMany({ where: { orgId: billing.orgId, paidSubscriptionId: null }, data: { paidSubscriptionId: sub.id } });
         // Two new subscriptions at once: only the one that became the org's paid subscription is its upgrade.
@@ -616,10 +639,12 @@ export async function billingOverview(orgId: string, now = new Date()) {
     dueInvoice: dueSoon,
     // The paid plan's price, as Meteroid last invoiced it (tax included); the plan itself lives in Meteroid.
     planCents: billing.invoices.find((row) => row.subscriptionId === billing.paidSubscriptionId && row.status !== "void" && (row.kind === "upgrade" || row.kind === "renewal"))?.totalCents ?? null,
+    planCurrency: billing.invoices.find((row) => row.subscriptionId === billing.paidSubscriptionId && row.status !== "void" && (row.kind === "upgrade" || row.kind === "renewal"))?.currency ?? billing.currency,
     renewsOn,
     details,
     tax: details ? taxFor(details).kind : null,
-    pack: { credits: PACK_CREDITS, cents: PACK_CENTS, maxPacks: MAX_PACKS },
+    currency: billing.currency,
+    pack: { credits: PACK_CREDITS, cents: PACK_PRICES[billing.currency] ?? null, currency: billing.currency, maxPacks: MAX_PACKS },
     invoices,
   };
 }
