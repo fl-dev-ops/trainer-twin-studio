@@ -13,6 +13,7 @@ import { invoicePaidEmail } from "@/emails/invoice-paid";
 import { issueReportEmail } from "@/emails/issue-report";
 import { supportRequestEmail } from "@/emails/support-request";
 import type { IssueReportEmailArgs } from "@/emails/report-shared";
+import { autoRenewEmail, type AutoRenewEmailArgs } from "@/emails/auto-renew";
 
 export { personEmail, orgCreditsEmail, roleplayReportEmail };
 export type { PersonEmailArgs, OrgCreditsEmailArgs, BillingEmailArgs, RoleplayReportEmailArgs };
@@ -130,6 +131,14 @@ export function billingEmail(args: BillingEmailArgs) {
 
 export function sendBillingEmail(input: { to: string[]; args: BillingEmailArgs; attachments?: { filename: string; content: Buffer }[]; idempotencyKey: string }) {
   return sendEmail({ to: input.to, from: BILLING_FROM_EMAIL, ...billingEmail(input.args), attachments: input.attachments, idempotencyKey: input.idempotencyKey });
+}
+
+export type { AutoRenewEmailArgs };
+export { autoRenewEmail };
+
+/** An auto-renew email (lib/billing/autorenew.ts), from billing, once per key. */
+export function sendAutoRenewEmail(input: { to: string[]; args: AutoRenewEmailArgs; idempotencyKey: string }) {
+  return sendEmail({ to: input.to, from: BILLING_FROM_EMAIL, ...autoRenewEmail(input.args), idempotencyKey: input.idempotencyKey });
 }
 
 /** Issue and support alerts share delivery, including CC and the reporter's reply-to address. */

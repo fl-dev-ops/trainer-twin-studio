@@ -1,10 +1,13 @@
+import { autoRenewEvent } from "@/lib/billing/autorenew";
 import { razorpayInvoicePaid } from "@/lib/billing/razorpay";
 import { purchasePaid, purchaseRefunded, PurchaseError } from "@/lib/credit-purchases";
-import { verifyWebhookSignature } from "@/lib/razorpay";
+import { verifyWebhookSignature, type RazorpayPayment, type RazorpaySubscription } from "@/lib/razorpay";
 
 /**
  * Razorpay's webhook (Dashboard › Webhooks: https://dash.trainertwin.com/api/razorpay/webhook, secret =
- * RAZORPAY_WEBHOOK_SECRET; events payment_link.paid, invoice.paid, refund.processed).
+ * RAZORPAY_WEBHOOK_SECRET; events payment_link.paid, invoice.paid, refund.processed, and every subscription.* event).
+ * - Auto-renew (subscription.*; specs/billing.md rule 51): the org's auto-renew follows its Razorpay subscription; a
+ *   charge settles the matching Meteroid renewal invoice once (rule 41).
  * - A payment on an invoice's link (notes.invoiceId; specs/billing.md rules 29–31) marks the Meteroid invoice paid,
  *   once however often Razorpay retries; a wrong amount or a second payment is logged for staff.
  * - Phase 1: a paid credit purchase adds its credits to the org in Meteroid, once; a refund is only logged.
@@ -18,7 +21,8 @@ type Event = {
   payload?: {
     payment_link?: Entity<{ id: string; currency?: string; notes?: Record<string, string> }>;
     invoice?: Entity<{ id: string }>;
-    payment?: Entity<{ id: string; amount: number; currency: string }>;
+    payment?: Entity<RazorpayPayment>;
+    subscription?: Entity<RazorpaySubscription>;
     refund?: Entity<{ id: string; payment_id: string; amount: number; currency: string }>;
   };
 };
@@ -32,7 +36,9 @@ export async function POST(request: Request) {
   const payment = body.payload?.payment?.entity;
   try {
     let result: unknown = null;
-    if (body.event === "payment_link.paid" && body.payload?.payment_link?.entity.notes?.invoiceId && payment) {
+    if (body.event?.startsWith("subscription.") && body.payload?.subscription) {
+      result = await autoRenewEvent(body.event, body.payload.subscription.entity, payment ?? null);
+    } else if (body.event === "payment_link.paid" && body.payload?.payment_link?.entity.notes?.invoiceId && payment) {
       const link = body.payload.payment_link.entity;
       result = await razorpayInvoicePaid({ linkId: link.id, paymentId: payment.id, amount: payment.amount, currency: payment.currency });
     } else if (body.event === "payment_link.paid" && body.payload?.payment_link && payment) {

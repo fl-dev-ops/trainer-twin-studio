@@ -8,6 +8,7 @@ import { Download, FileCheck2, Minus, MoreHorizontal, Plus } from "lucide-react"
 import type { Country } from "react-phone-number-input";
 import { toast } from "sonner";
 import { BillingIcon } from "@/components/icons";
+import { AutoRenewSection } from "@/components/billing/auto-renew-section";
 import { PageContainer } from "@/components/page-container";
 import { PageHeader } from "@/components/page-header";
 import { PhoneInput } from "@/components/reui/phone-input";
@@ -128,6 +129,11 @@ export function BillingPage() {
           <>
             <PaymentArriving invoices={overview.invoices} />
             <PlanSection overview={overview} />
+            <AutoRenewSection
+              autoRenew={overview.autoRenew}
+              available={overview.plan === "paid"}
+              blocked={overview.pausedAt ? "Pay the overdue invoice first." : !overview.details ? "Add your billing details first." : null}
+            />
             <AddOnsSection overview={overview} />
             <InvoicesSection invoices={overview.invoices} />
             <DetailsSection details={overview.details} />
@@ -184,7 +190,10 @@ function PlanSection({ overview }: { overview: Billed }) {
           </div>
         ) : null}
         {paid && !paused && overview.dueInvoice ? (
-          <SectionRow title={`Invoice ${overview.dueInvoice.number} is due ${day(overview.dueInvoice.dueDate)}`} detail="Unpaid by then, the plan is paused.">
+          <SectionRow
+            title={overview.dueInvoice.autoPay ? `Invoice ${overview.dueInvoice.number}: auto-renew charges your card` : `Invoice ${overview.dueInvoice.number} is due ${day(overview.dueInvoice.dueDate)}`}
+            detail={overview.dueInvoice.autoPay ? "Nothing to do: you'll get the receipt by email." : "Unpaid by then, the plan is paused."}
+          >
             <span className="text-sm tabular-nums">{formatMoney(overview.dueInvoice.totalCents, overview.dueInvoice.currency)}</span>
             {overview.dueInvoice.payUrl ? <PayNow url={overview.dueInvoice.payUrl} /> : null}
           </SectionRow>

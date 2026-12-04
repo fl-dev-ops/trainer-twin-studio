@@ -3,6 +3,7 @@ import type { BillingInvoice } from "@/lib/generated/prisma/client";
 import { type BillingDetails } from "@/lib/billing/details";
 import { getInvoiceRaw, markInvoicePaid } from "@/lib/billing/meteroid";
 import { studioUrl } from "@/lib/invite/links";
+import { payingAutoRenew } from "@/lib/billing/autorenew-state";
 import {
   cancelPaymentLink,
   createInvoicePaymentLink,
@@ -32,6 +33,8 @@ const callbackUrl = (number: string) => `${studioUrl()}billing?paid=${encodeURIC
  */
 export async function ensurePaymentLink(invoiceId: string): Promise<string | null> {
   const row = await db.billingInvoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { billing: { select: { billingDetails: true } } } });
+  // Rule 44: auto-renew will charge it: no link (a link payment could be followed by the card charge).
+  if (row.status === "unpaid" && (await payingAutoRenew(row))) return null;
   if (row.paymentLinkUrl) return row.paymentLinkUrl;
   if (row.status !== "unpaid" || row.totalCents <= 0) return null;
   const details = row.billing.billingDetails as BillingDetails | null;
@@ -91,7 +94,7 @@ async function recordPayment(tx: Tx, row: Row, input: { linkId: string; paymentI
 }
 
 /** What Razorpay says the payment cost (INR amount, fee, GST on it, method), when it can say: never overwritten by blanks. */
-async function recordFees(paymentId: string) {
+export async function recordFees(paymentId: string) {
   const payment = await fetchPayment(paymentId).catch(() => null);
   if (!payment) return; // the fee report reads it again later
   await db.billingPayment.update({
