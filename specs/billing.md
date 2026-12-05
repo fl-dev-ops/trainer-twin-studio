@@ -245,7 +245,10 @@ still issues every invoice; the app matches the two and sends every email.
 
 45. **Retries:** when Razorpay can't charge the card, one "We couldn't charge your card" email with **Update card**,
     and a banner. Razorpay retries once a day for 3 days; updating the card retries at once. The org is **not paused**
-    meanwhile, even past the invoice's due date.
+    meanwhile, even past the invoice's due date, for at most **4 days past it**. Then the renewal is paid as before:
+    it gets its payment link, the org is paused and the "plan paused" email can be paid (Razorpay may not allow a card
+    change while it retries, seen in test mode on 5 Dec 2026, so the customer is never left unable to pay). A retry that
+    still succeeds after it was paid another way is a duplicate to refund (rule 43).
 46. **Retries used up** (Razorpay halts the subscription): the invoice falls back to today's flow: it gets its payment
     link (rule 27), and the org is paused at once if it's past due (rules 15–17), with the "plan paused" email.
     Auto-renew shows "stopped: update your card"; updating the card makes it charge the **next** renewal again (this

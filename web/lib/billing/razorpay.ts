@@ -31,10 +31,10 @@ const callbackUrl = (number: string) => `${studioUrl()}billing?paid=${encodeURIC
  * Razorpay already has it reuses that one. Null when the invoice isn't unpaid or the org has no phone (Razorpay needs
  * one for card payments in USD).
  */
-export async function ensurePaymentLink(invoiceId: string): Promise<string | null> {
+export async function ensurePaymentLink(invoiceId: string, now = new Date()): Promise<string | null> {
   const row = await db.billingInvoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { billing: { select: { billingDetails: true } } } });
   // Rule 44: auto-renew will charge it: no link (a link payment could be followed by the card charge).
-  if (row.status === "unpaid" && (await payingAutoRenew(row))) return null;
+  if (row.status === "unpaid" && (await payingAutoRenew(row, now))) return null;
   if (row.paymentLinkUrl) return row.paymentLinkUrl;
   if (row.status !== "unpaid" || row.totalCents <= 0) return null;
   const details = row.billing.billingDetails as BillingDetails | null;

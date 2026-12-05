@@ -123,8 +123,8 @@ export async function saveBillingDetails(orgId: string, input: unknown) {
 // the org's own plan, and its first invoice arrives here like any other.
 
 /** The invoice's payment link for someone waiting on it; a Razorpay failure leaves them the email and bank transfer. */
-async function payLinkQuietly(invoiceId: string) {
-  return ensurePaymentLink(invoiceId).catch((error: unknown) => {
+async function payLinkQuietly(invoiceId: string, now = new Date()) {
+  return ensurePaymentLink(invoiceId, now).catch((error: unknown) => {
     console.error(`[billing] payment link for ${invoiceId}:`, error instanceof Error ? error.message : error);
     return null;
   });
@@ -281,9 +281,6 @@ async function refreshed(invoiceId: string) {
   return (await recordInvoice(await getInvoice(invoiceId), row.orgId)) ?? row;
 }
 
-/** Rule 45: how long past its due date a renewal waits for auto-renew's retries before the org is paused. */
-const AUTO_RENEW_GRACE_MS = 4 * DAY_MS;
-
 // ---------------------------------------------------------------------------------------------------------------
 // Invoice events (the workflows' steps)
 
@@ -312,7 +309,7 @@ export async function invoiceOverdue(invoiceId: string, now = new Date()) {
 
   if (row.kind === "renewal") {
     // Rule 45: auto-renew is still retrying the card (Razorpay: 3 days): no pause yet. Never more than 4 days past due.
-    if ((await payingAutoRenew(row)) && now < new Date(overdueFrom(row.dueDate).getTime() + AUTO_RENEW_GRACE_MS)) return { action: "none" as const, status: row.status };
+    if (await payingAutoRenew(row, now)) return { action: "none" as const, status: row.status };
     row = await db.billingInvoice.update({ where: { id: row.id }, data: { overdueAt: row.overdueAt ?? new Date() } });
     await pauseFor(row);
     // Paid while we paused (Meteroid shows payments a moment late): undo it the way a payment does.
@@ -323,7 +320,12 @@ export async function invoiceOverdue(invoiceId: string, now = new Date()) {
     // Only the org's current Paid subscription pauses it (an old, cancelled one doesn't): no pause, no email.
     const paused = await db.orgBilling.count({ where: { orgId: row.orgId, pausedAt: { not: null }, paidSubscriptionId: row.subscriptionId } });
     if (!paused) return { action: "none" as const, status: row.status };
-    await emailOnce(row, "paused");
+    // A renewal auto-renew was meant to pay has no link yet (rule 44): it gets one now, so the paused email can be paid.
+    if (!row.paymentLinkId) {
+      await payLinkQuietly(row.id, now);
+      row = await db.billingInvoice.findUniqueOrThrow({ where: { id: row.id } });
+    }
+    await emailOnce(row, "paused", null, now);
     return { action: "paused" as const };
   }
 
@@ -472,7 +474,7 @@ async function keptPdf(row: Pick<BillingInvoice, "id" | "orgId" | "number">, fie
 }
 
 /** The tax invoice PDF (lib/billing/documents.ts), kept as first sent. One auto-renew pays carries no way to pay (rule 44). */
-export async function invoicePdf(row: Pick<BillingInvoice, "id" | "orgId" | "number" | "status" | "paymentLinkUrl" | "invoicePdfKey" | "kind" | "subscriptionId" | "periodStart" | "issuedAt">) {
+export async function invoicePdf(row: Pick<BillingInvoice, "id" | "orgId" | "number" | "status" | "paymentLinkUrl" | "invoicePdfKey" | "kind" | "subscriptionId" | "periodStart" | "issuedAt" | "dueDate">) {
   return keptPdf(row, "invoicePdfKey", row.invoicePdfKey, async () => {
     const payable = row.status === "unpaid" && !(await payingAutoRenew(row));
     return renderInvoice(await documentOf(row), payable ? row.paymentLinkUrl : null, payable);
@@ -488,7 +490,7 @@ export async function receiptPdf(row: BillingInvoice) {
  * Sends one billing email for the invoice, once: the app's record of it is checked first (a retry days later doesn't
  * send it again), and Resend's key covers a retry while it's being sent. Returns whether it was sent now.
  */
-async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null) {
+async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null, now = new Date()) {
   const field = EMAIL_FIELD[event];
   if (row[field]) return false;
   // Rule 44: paid by auto-renew before its issued email went: one email only, the paid one (with this invoice).
@@ -497,7 +499,7 @@ async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], 
     return false;
   }
   // Rule 44: auto-renew will charge this one: no Pay now, and no reminder.
-  const auto = row.status === "unpaid" ? await payingAutoRenew(row) : null;
+  const auto = row.status === "unpaid" ? await payingAutoRenew(row, now) : null;
   if (auto && event === "reminder") return false;
   const to = await recipients(row.orgId);
   if (!to.length) {

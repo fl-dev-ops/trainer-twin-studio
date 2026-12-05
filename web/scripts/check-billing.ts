@@ -12,7 +12,8 @@ const OVERDUE = `i.status = 'unpaid' and i."dueDate" < (now() at time zone 'utc'
 /** The renewal `i` is one auto-renew will charge (lib/billing/autorenew-state.ts payingAutoRenew; rules 44–45). */
 const AUTO_PAYS = `exists (select 1 from "BillingAutoRenew" r where r."orgId" = i."orgId" and r."meteroidSubscriptionId" = i."subscriptionId"
                     and r.status in ('authenticated', 'active', 'pending') and i.kind = 'renewal'
-                    and coalesce(i."periodStart", i."issuedAt") >= r."firstChargeAt" - interval '2 days')`;
+                    and coalesce(i."periodStart", i."issuedAt") >= r."firstChargeAt" - interval '2 days'
+                    and i."dueDate" + 5 > (now() at time zone 'utc')::date)`;
 
 export const BILLING_CHECKS = [
   {

@@ -278,10 +278,15 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect(await live()).toMatchObject({ status: "pending" });
   });
 
-  test("rule 45: never waits more than 4 days past due, even if Razorpay never charges", async () => {
+  test("rule 45: never waits more than 4 days past due; then the paused email can be paid (the card couldn't be updated)", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
+    expect(links.filter((link) => link.reference_id === `renew-${f.org.id}`)).toEqual([]);
+    expect(await invoiceOverdue(`renew-${f.org.id}`, new Date("2099-12-17T23:00:00Z"))).toMatchObject({ action: "none" });
     expect(await invoiceOverdue(`renew-${f.org.id}`, new Date("2099-12-19T01:00:00Z"))).toMatchObject({ action: "paused" });
+    const link = links.find((value) => value.reference_id === `renew-${f.org.id}`)!;
+    expect(link).toBeDefined();
+    expect(outside.emails.find((email) => email.idempotencyKey === `billing-paused-renew-${f.org.id}`)?.text).toContain(`Pay online: ${link.short_url}`);
   });
 
   test("rule 40: turning off cancels the Razorpay subscription, emails once, and renewals go back to Pay now", async () => {
