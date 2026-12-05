@@ -64,8 +64,10 @@ const liveOf = (orgId: string, tx: Prisma.TransactionClient | typeof db = db) =>
 
 /**
  * Turns auto-renew on (rule 39): a Razorpay plan and subscription following the org's Meteroid plan, first charge on
- * its next renewal day. Returns Razorpay's page where the card is saved. Asked again before the card is saved, it
- * returns the same page (or a new one when that one expired).
+ * its next renewal day. Returns what Razorpay's checkout needs to save the card on the Billing page (its key id, the
+ * subscription and notes naming this auto-renew, so the card-check payment can be recognised: Razorpay links it to
+ * nothing else), and Razorpay's own page as a fallback. Asked again before the card is saved, it returns the same
+ * subscription (or a new one when that one expired).
  */
 export async function turnOnAutoRenew(orgId: string, userId: string) {
   return locked(orgId, async (tx) => {
@@ -78,7 +80,7 @@ export async function turnOnAutoRenew(orgId: string, userId: string) {
     const live = await liveOf(orgId, tx);
     if (live?.status === "created") {
       const state = await viaRazorpay("reading auto-renew", () => fetchSubscription(live.razorpaySubscriptionId));
-      if (state.status === "created" && live.checkoutUrl) return { checkoutUrl: live.checkoutUrl };
+      if (state.status === "created" && live.checkoutUrl) return checkoutFor(live);
       await tx.billingAutoRenew.update({ where: { id: live.id }, data: { status: "ended", endedAt: new Date(), endReason: "not_started", checkoutUrl: null } });
     } else if (live) {
       throw new BillingError("Auto-renew is already on.", 409);
@@ -115,15 +117,20 @@ export async function turnOnAutoRenew(orgId: string, userId: string) {
     }));
     const subscription = await viaRazorpay("starting auto-renew", () => createSubscription({ planId: plan.id, totalCount: cycle.count, startAt: seconds(firstChargeAt), notes }));
     if (!subscription.short_url) throw new BillingError("Our payment provider gave no page to save the card. Please try again.", 502);
-    await tx.billingAutoRenew.create({
+    const row = await tx.billingAutoRenew.create({
       data: {
         orgId, razorpaySubscriptionId: subscription.id, razorpayPlanId: plan.id, meteroidSubscriptionId: sub.id,
         amount: last.totalCents, currency: last.currency, status: "created", checkoutUrl: subscription.short_url,
         firstChargeAt, nextChargeAt: firstChargeAt, startedByUserId: userId,
       },
     });
-    return { checkoutUrl: subscription.short_url };
+    return checkoutFor(row);
   });
+}
+
+/** Razorpay's checkout for saving the card (or changing it): public key id, subscription, notes naming this auto-renew. */
+function checkoutFor(row: Pick<BillingAutoRenew, "id" | "razorpaySubscriptionId" | "checkoutUrl">) {
+  return { keyId: process.env.RAZORPAY_KEY_ID?.trim() ?? null, subscriptionId: row.razorpaySubscriptionId, notes: { autoRenewId: row.id }, checkoutUrl: row.checkoutUrl ?? "" };
 }
 
 /**
@@ -170,7 +177,10 @@ export async function cardChangeFor(orgId: string) {
   return { keyId, subscriptionId: live.razorpaySubscriptionId, notes: { autoRenewId: live.id } };
 }
 
-/** The card the customer just saved in checkout (its network and last four digits), if the payment is this subscription's. */
+/**
+ * The card the customer just saved in checkout, when turning auto-renew on or changing the card (its network and last
+ * four digits), if the payment is this auto-renew's. Turning on, it also asks Razorpay now (no waiting for the webhook).
+ */
 export async function cardChanged(orgId: string, paymentId: string) {
   const live = await liveOf(orgId);
   if (!live) throw new BillingError("Auto-renew isn't on.", 409);
@@ -180,6 +190,10 @@ export async function cardChanged(orgId: string, paymentId: string) {
   const invoice = notes.autoRenewId ? null : payment.invoice_id ? await fetchInvoice(payment.invoice_id).catch(() => null) : null;
   if (notes.autoRenewId !== live.id && invoice?.subscription_id !== live.razorpaySubscriptionId) throw new BillingError("That payment isn't for your auto-renew.", 404);
   await saveCard(live.id, payment);
+  if (live.status === "created") {
+    const state = await fetchSubscription(live.razorpaySubscriptionId).catch(() => null);
+    if (state && state.status !== "created") await autoRenewEvent(EVENT_FOR_STATUS[state.status] ?? "subscription.updated", state, null);
+  }
   // A card changed while Razorpay was retrying charges the failed renewal at once: its webhook settles it.
   return { ok: true };
 }
@@ -209,9 +223,9 @@ export async function autoRenewEvent(event: string, subscription: Pick<RazorpayS
     case "subscription.authenticated": {
       if (row.status !== "created") break;
       const card = payment ? await fetchPaymentWithCard(payment.id).catch(() => null) : null;
-      const updated = await set({ status: "authenticated", checkoutUrl: null, nextChargeAt: next ?? row.nextChargeAt });
       await saveCard(row.id, card);
-      await autoRenewEmailOnce({ ...updated, cardLast4: card?.card?.last4 ?? updated.cardLast4, cardNetwork: card?.card?.network ?? updated.cardNetwork }, "on");
+      const updated = await set({ status: "authenticated", checkoutUrl: null, nextChargeAt: next ?? row.nextChargeAt });
+      await autoRenewEmailOnce(updated, "on");
       break;
     }
     case "subscription.activated":

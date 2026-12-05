@@ -142,8 +142,10 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
 
   test("rule 39: turning on makes a plan and a subscription following Meteroid's, and returns Razorpay's page (the same until done)", async () => {
     await paidOrg();
-    const { checkoutUrl } = await turnOnAutoRenew(f.org.id, f.trainer.id);
+    const { checkoutUrl, subscriptionId, notes, keyId } = await turnOnAutoRenew(f.org.id, f.trainer.id);
     expect(checkoutUrl).toBe("https://rzp.io/sub_rzp_1");
+    // Checkout on the Billing page: the card-check payment carries this auto-renew's id (Razorpay links it to nothing else).
+    expect({ subscriptionId, keyId, notes }).toEqual({ subscriptionId: "sub_rzp_1", keyId: "rzp_test_autorenew", notes: { autoRenewId: (await live()).id } });
     expect(plans).toEqual([expect.objectContaining({ period: "monthly", interval: 1, item: expect.objectContaining({ amount: 30000, currency: "USD" }) })]);
     expect(subs.get("sub_rzp_1")).toMatchObject({ plan_id: "plan_1", total_count: 1200, customer_notify: 0, start_at: Date.parse(`${RENEWS_ON}T06:00:00Z`) / 1000 });
     expect(await live()).toMatchObject({ status: "created", amount: 30000, currency: "USD", meteroidSubscriptionId: sub(), startedByUserId: f.trainer.id });

@@ -37,7 +37,9 @@ export async function POST(request: Request) {
   try {
     let result: unknown = null;
     if (body.event?.startsWith("subscription.") && body.payload?.subscription) {
-      result = await autoRenewEvent(body.event, body.payload.subscription.entity, payment ?? null);
+      const subscription = body.payload.subscription.entity;
+      result = await autoRenewEvent(body.event, subscription, payment ?? null);
+      console.log(`[razorpay] ${body.event} ${subscription.id} (${subscription.status})${payment ? ` payment ${payment.id}` : ""}: ${JSON.stringify(result)}`);
     } else if (body.event === "payment_link.paid" && body.payload?.payment_link?.entity.notes?.invoiceId && payment) {
       const link = body.payload.payment_link.entity;
       result = await razorpayInvoicePaid({ linkId: link.id, paymentId: payment.id, amount: payment.amount, currency: payment.currency });

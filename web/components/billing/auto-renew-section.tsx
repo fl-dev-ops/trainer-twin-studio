@@ -68,17 +68,40 @@ export function AutoRenewSection({ autoRenew, available, blocked }: { autoRenew:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pollUntil]);
 
+  /**
+   * Turning on (or finishing it): Razorpay's checkout on this page saves the card; its payment carries this
+   * auto-renew's id, so the card shows at once. Razorpay's own page (new tab) only when checkout can't open.
+   */
   async function turnOn() {
     setBusy(true);
     try {
-      const { checkoutUrl } = await api.billing.autoRenewOn.mutate();
-      window.open(checkoutUrl, "_blank", "noopener");
-      waitingForCard.current = true;
-      setPollUntil(Date.now() + POLL_FOR_MS);
+      const checkout = await api.billing.autoRenewOn.mutate();
       await refresh();
+      const Razorpay = checkout.keyId ? await loadCheckout().catch(() => null) : null;
+      if (!Razorpay || !checkout.keyId) {
+        window.open(checkout.checkoutUrl, "_blank", "noopener");
+        waitingForCard.current = true;
+        setPollUntil(Date.now() + POLL_FOR_MS);
+        setBusy(false);
+        return;
+      }
+      new Razorpay({
+        key: checkout.keyId,
+        subscription_id: checkout.subscriptionId,
+        notes: checkout.notes,
+        name: "TrainerTwin",
+        description: "Save your card for auto-renew",
+        handler: (response: { razorpay_payment_id?: string }) => {
+          if (!response.razorpay_payment_id) return;
+          void api.billing.autoRenewCardChanged.mutate({ paymentId: response.razorpay_payment_id })
+            .then(() => toast.success("Auto-renew is on."), () => { waitingForCard.current = true; setPollUntil(Date.now() + POLL_FOR_MS); })
+            .then(refresh)
+            .finally(() => setBusy(false));
+        },
+        modal: { ondismiss: () => setBusy(false) },
+      }).open();
     } catch (error) {
       toast.error(message(error));
-    } finally {
       setBusy(false);
     }
   }
@@ -130,7 +153,7 @@ export function AutoRenewSection({ autoRenew, available, blocked }: { autoRenew:
   const detail = off
     ? blocked ?? "Off: we email each invoice for you to pay. Turn it on to charge your card automatically on each renewal."
     : status === "created"
-      ? "Finish saving your card on Razorpay's page (it opened in a new tab)."
+      ? "Finish saving your card with Razorpay to turn it on."
       : `Charges your ${autoRenew.card ?? "saved card"} ${autoRenew.amount} on each renewal${autoRenew.nextChargeAt && status !== "stopped" ? ` · next ${day(autoRenew.nextChargeAt)}` : ""}.`;
 
   return (
@@ -154,7 +177,7 @@ export function AutoRenewSection({ autoRenew, available, blocked }: { autoRenew:
             {status === "created" ? (
               <>
                 <Button variant="ghost" disabled={busy} onClick={() => setConfirmOff(true)}>Cancel</Button>
-                <Button variant="default" onClick={() => { window.open(autoRenew!.checkoutUrl ?? "", "_blank", "noopener"); waitingForCard.current = true; setPollUntil(Date.now() + POLL_FOR_MS); }} disabled={!autoRenew?.checkoutUrl}>Save card</Button>
+                <Button variant="default" loading={busy} onClick={() => void turnOn()}>Save card</Button>
               </>
             ) : null}
             {!off && status !== "created" ? (
