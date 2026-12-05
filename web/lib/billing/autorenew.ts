@@ -216,6 +216,14 @@ export async function autoRenewEvent(event: string, subscription: Pick<RazorpayS
   const row = await db.billingAutoRenew.findUnique({ where: { razorpaySubscriptionId: subscription.id } });
   if (!row) return { status: "ignored" as const, reason: "unknown subscription" };
   if (row.status === "ended") return { status: "ignored" as const, reason: "auto-renew already ended" };
+  // Webhooks can arrive out of order (activated and pending in the same second): a status event follows Razorpay's
+  // status now, not the order it arrived in. Charges, card saves and endings are handled as they come.
+  if (STATUS_EVENTS.has(event)) {
+    const now = await fetchSubscription(subscription.id).catch(() => null);
+    const current = now ? EVENT_FOR_STATUS[now.status] : undefined;
+    if (now && current && current !== event && STATUS_EVENTS.has(current)) return autoRenewEvent(current, now, payment);
+    if (now) subscription = now;
+  }
   const next = fromSeconds(subscription.charge_at);
   const set = (data: Prisma.BillingAutoRenewUpdateInput) => db.billingAutoRenew.update({ where: { id: row.id }, data });
 
@@ -378,6 +386,9 @@ export async function endAutoRenewForPlan(orgId: string) {
   await db.billingAutoRenew.update({ where: { id: live.id }, data: { status: "ended", endedAt: new Date(), endReason: "plan_ended", checkoutUrl: null } });
   return true;
 }
+
+/** Events that only say what state the subscription is in (their order of arrival can't be trusted). */
+const STATUS_EVENTS = new Set(["subscription.activated", "subscription.resumed", "subscription.updated", "subscription.pending", "subscription.halted", "subscription.paused"]);
 
 /** Razorpay's subscription status as the event that leads to it (the daily check catches up on lost webhooks). */
 const EVENT_FOR_STATUS: Record<string, AutoRenewEvent> = {

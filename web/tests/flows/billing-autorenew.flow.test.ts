@@ -268,6 +268,16 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect((await billingOverview(f.org.id) as Raw).autoRenew).toMatchObject({ status: "stopped" });
   });
 
+  test("rule 51: a late 'activated' after 'pending' doesn't hide the failure (Razorpay's status now wins)", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const { razorpaySubscriptionId } = await live();
+    subs.get(razorpaySubscriptionId)!.status = "pending";
+    await razorpayWebhook("subscription.pending", { subscription: { entity: { ...subs.get(razorpaySubscriptionId), status: "pending" } } });
+    // The 'activated' from a moment earlier arrives last.
+    await razorpayWebhook("subscription.activated", { subscription: { entity: { ...subs.get(razorpaySubscriptionId), status: "active" } } });
+    expect(await live()).toMatchObject({ status: "pending" });
+  });
+
   test("rule 45: never waits more than 4 days past due, even if Razorpay never charges", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
