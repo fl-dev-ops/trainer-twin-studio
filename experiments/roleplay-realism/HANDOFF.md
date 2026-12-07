@@ -3,20 +3,21 @@
 Five role plays were built and tested on a local copy of production (DB `trainertwin_prod_copy`, local s3rver and Chroma). None of
 them exist in production yet. They go into the **Demo org** (`latencytest`) first; after testing there they move to the client orgs.
 
-| # | Title | Slug (local) | Personas (voice) | Call settings |
+| # | Title | Slug in the Demo org | Personas (voice) | Call settings |
 |---|---|---|---|---|
 | 1 | Technical Presentation: Friendly | `latencytest-technical-presentation-friendly` | Senior Business Executive (michael-sample), Client / Business Stakeholder (jessica-sample) | 6 min, screen share off, optional upload |
 | 2 | Technical Presentation: Challenging | `latencytest-technical-presentation-challenging` | same two | 6 min, screen share off, optional upload |
-| 3 | Job Interview: Friendly | `latencytest-interview-guided` | Engineering Manager (michael-sample), Recruiter (jessica-sample) | 6 min, screen share off, optional CV upload |
-| 4 | Job Interview: Challenging | `latencytest-interview-hard` | same two | 6 min, screen share off, optional CV upload |
-| 5 | First call after the ad (New) | `latencytest-first-call-prepse-style` | Adam Miller (oliver-sample), Cedric Dubois (ethan-sample), Anna Novak (olivia-sample) | 10 min, screen share off, no upload |
+| 3 | Job Interview: Friendly | `latencytest-interview-friendly` | Engineering Manager (michael-sample), Recruiter (jessica-sample) | 6 min, screen share off, optional CV upload |
+| 4 | Job Interview: Challenging | `latencytest-interview-challenging` | same two | 6 min, screen share off, optional CV upload |
+| 5 | First call after the ad (New) | `latencytest-first-call-new` | Adam Miller (oliver-sample), Cedric Dubois (ethan-sample), Anna Novak (olivia-sample) | 10 min, screen share off, no upload |
 
 1–4 are for Daniele Ponzo (H.A.C.K. / Easy English for IT). 5 is a new version of Olga's "First call after the ad"; the original stays as it is.
 Each call picks one of the role play's active personas at random (studio members can pick one on the Talk page).
 
 ## What to build from
 
-Everything is in `experiments/roleplay-realism/handoff/<slug>/`, exported from the local DB exactly as tested (`export-handoff-v1.ts`):
+Everything is in `experiments/roleplay-realism/handoff/<slug>/`, one folder per role play named after its slug in the Demo org,
+exported from the local DB exactly as tested (`export-handoff-v1.ts`):
 
 - `brief.json`: the stage, published with `publishRoleplayBrief` (`web/lib/scenario-ingest.ts`).
 - `personas.json`: each persona's slug, name, role, voice and position; `publishedWith: true` marks the persona to publish with.
@@ -134,8 +135,9 @@ Republishing a brief keeps characters and `before` in our tests, but the local s
 The local scripts refuse to run unless the DB, S3 and Chroma point at local copies: replace that guard with an explicit check for the
 production org rather than removing it.
 
-**Slugs.** The interview slugs still say `interview-guided` / `interview-hard` (from the first names). They can stay, or the brief ids
-can be renamed before publishing; renaming later creates a new role play, so decide before the first production publish.
+**Slugs.** The handoff uses the standard ids (`brief.id`): `interview-friendly`, `interview-challenging` and `first-call-new`. Locally
+these three still have their first ids (`interview-guided`, `interview-hard`, `first-call-prepse-style`), because changing an id there
+would create a new role play; the README and the local scripts use the local slugs. Publish with the ids in `brief.json` as they are.
 
 ## Step 4: test each one
 

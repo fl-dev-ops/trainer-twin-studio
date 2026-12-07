@@ -4,7 +4,7 @@
     "leads": true,
     "introducesAsAi": true
   },
-  "id": "interview-guided",
+  "id": "interview-friendly",
   "items": [
     {
       "kind": "question",

@@ -2,7 +2,7 @@
   "ai": {
     "role": "Buyer"
   },
-  "id": "first-call-prepse-style",
+  "id": "first-call-new",
   "items": [],
   "rules": [
     "The agent leads. Never offer to book a meeting yourself or ask what they need from you to set one up.",
