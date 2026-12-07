@@ -132,6 +132,21 @@
 
     Each email goes out **once** per invoice and event (Resend idempotency key `billing-<event>-<invoice id>`, and the
     app's record of it), even when Meteroid sends a webhook again or a workflow step retries.
+
+    *Auto-renew* (rules 39–48) keeps it to the fewest emails: one a month when the card is charged (the paid email,
+    with the receipt and invoice), at most two when it fails and isn't fixed ("payment didn't go through", then
+    "plan paused"). **No email ever names the card** (no network, no digits); the Billing page shows it.
+
+    | Event | Email |
+    | --- | --- |
+    | Card saved | "Auto-renew is on": each renewal's amount and the next renewal day |
+    | Renewal charged | "Your TrainerTwin plan has renewed: payment of $… received", receipt and invoice attached (no issued email before it) |
+    | Charge declined | "Action needed: your TrainerTwin renewal payment didn't go through": the amount, the last day to pay before the plan pauses ("Pay by"), **Update card** |
+    | Still unpaid at that day, or retries used up and overdue | "Plan paused", saying the payment couldn't be collected, with Pay now |
+    | Back to Pay now before it's due (turned off, stopped, retries used up) | The invoice email, now with Pay now (key `billing-issued-<id>-paynow`) |
+    | Turned off | "Auto-renew is off" |
+    | Stopped by the bank or an expired card | "Auto-renew has stopped", **Set up auto-renew** |
+    | A charge that paid nothing (rule 43) | Staff only: "Refund needed", to devops@foreverlearning.in, once per charge |
 22. **The PDFs** are drawn by the app (`web/lib/billing/documents.ts`) in one layout (Stripe's), from Meteroid's
     invoice: its number, dates, lines, tax and the customer as it was when issued. Meteroid's own PDF isn't used (it
     can't be restyled and never shows a payment).
@@ -235,18 +250,21 @@ still issues every invoice; the app matches the two and sends every email.
     invoice) is kept as **unapplied** and settles the invoice as soon as it is recorded (webhook, workflow or daily
     check).
 43. **A charge that matches nothing** (another amount or currency, e.g. after a staff price change; or nothing unpaid
-    after a day) settles nothing, is recorded as `mismatch` and is logged for staff to refund by hand (as rule 31).
+    after a day) settles nothing, is recorded as `mismatch`, and staff get one "Refund needed" email (devops@foreverlearning.in,
+    with the Razorpay payment) to refund it by hand (as rule 31). The customer isn't emailed.
 44. **No double payment:** while auto-renew is on and can still pay a renewal (before its charge day, or while
-    Razorpay is retrying), that invoice gets **no payment link**: the issued email says "We'll charge card ending
-    4242 on <date>; nothing to do", the PDF and the Billing page show no Pay now. No "due tomorrow" reminder for it.
-    The paid email says "Plan renewed: <amount> charged to card ending 4242".
+    Razorpay is retrying), that invoice gets **no payment link**, and **no issued email** (there's nothing to do);
+    the PDF and the Billing page show no Pay now. No "due tomorrow" reminder for it. The paid email ("Your plan has
+    renewed", receipt and invoice attached) is the month's only email. If it goes back to Pay now before it's due, its
+    invoice email goes then, with Pay now.
 
 #### When a charge fails
 
-45. **Retries:** when Razorpay can't charge the card, one "We couldn't charge your card" email with **Update card**,
-    and a banner. Razorpay retries once a day for 3 days; updating the card retries at once. The org is **not paused**
+45. **Retries:** when Razorpay can't charge the card, one "Your renewal payment didn't go through" email with the
+    last day to pay before the plan pauses and **Update card**, and a banner. Razorpay retries once a day for 3 days; updating the card retries at once. The org is **not paused**
     meanwhile, even past the invoice's due date, for at most **4 days past it**. Then the renewal is paid as before:
-    it gets its payment link, the org is paused and the "plan paused" email can be paid (Razorpay may not allow a card
+    it gets its payment link, the org is paused and the "plan paused" email (saying the payment couldn't be collected)
+    can be paid (Razorpay may not allow a card
     change while it retries, seen in test mode on 5 Dec 2026, so the customer is never left unable to pay). A retry that
     still succeeds after it was paid another way is a duplicate to refund (rule 43).
 46. **Retries used up** (Razorpay halts the subscription): the invoice falls back to today's flow: it gets its payment
@@ -256,7 +274,7 @@ still issues every invoice; the app matches the two and sends every email.
 47. **Change card:** any time, through Razorpay's checkout. The Billing page shows the new card's network and last
     four digits. The app never stores card numbers.
 48. **Stopped from outside** (the bank or the cardholder cancels the card's mandate, or the card expires and
-    Razorpay cancels): one "Auto-renew stopped" email with a button to set it up again; renewals go back to Pay now.
+    Razorpay cancels): one "Auto-renew has stopped" email with a button to set it up again; renewals go back to Pay now.
 
 #### Keeping the two in step
 
@@ -282,8 +300,8 @@ still issues every invoice; the app matches the two and sends every email.
 - Every `BillingInvoice` belongs to a billed org and has a total above 0.
 - Every Razorpay payment that settled an invoice is recorded once, and that invoice is paid; every unpaid invoice above
   $0 older than an hour whose org has a phone has a payment link.
-- Every paid invoice has had its "paid" email; every invoice that isn't void its "issued" email (allowing an hour for
-  a running workflow; the daily check sends any a dead workflow left).
+- Every paid invoice has had its "paid" email; every invoice that isn't void its "issued" email, or had it skipped
+  because auto-renew pays it (allowing an hour for a running workflow; the daily check sends any a dead workflow left).
 
 - Auto-renew: every org's plan, Meteroid customer and active Razorpay plan share one currency; every
   `applied` auto charge settled exactly one paid invoice, and no invoice was settled by two; no unpaid renewal with

@@ -5,7 +5,7 @@ import { db, localMinutesDb, minutesFixture, type MinutesFixture } from "../lib/
 import { fundOrg } from "../setup/meteroid";
 import { outsideServices, razorpayWebhook } from "./harness";
 import { sellerReply } from "../setup/billing-meteroid-fixture";
-import { billingOverview, invoiceIssuedEmail, invoiceOverdue, invoicePaid, invoiceReminder, paidSubscriptionEnded, syncInvoice, syncOrgInvoices } from "@/lib/billing/billing";
+import { billingOverview, invoiceIssuedEmail, invoiceOverdue, invoicePayNowEmail, invoicePaid, invoiceReminder, paidSubscriptionEnded, syncInvoice, syncOrgInvoices } from "@/lib/billing/billing";
 import { ensurePaymentLink } from "@/lib/billing/razorpay";
 import { applyCharge, applyCharges, cardChangeFor, cardChanged, syncAutoRenew, turnOffAutoRenew, turnOnAutoRenew } from "@/lib/billing/autorenew";
 import { payingAutoRenew, autoRenewWaitsUntil } from "@/lib/billing/autorenew-state";
@@ -184,7 +184,8 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     await cardSaved(); await cardSaved();
     expect(await live()).toMatchObject({ status: "authenticated", cardNetwork: "Visa", cardLast4: "4242", checkoutUrl: null });
     expect(emails("billing-autorenew-on-")).toHaveLength(1);
-    expect(emails("billing-autorenew-on-")[0].text).toContain("Visa card ending 4242");
+    expect(emails("billing-autorenew-on-")[0].text).toContain("to your saved card");
+    expect(emails("billing-autorenew-on-")[0].text).not.toMatch(/4242|Visa/);
 
     // The renewal arrives first; auto-renew will pay it: no payment link, no Pay now, no reminder.
     invoice(`renew-${f.org.id}`);
@@ -192,9 +193,9 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect(await row(`renew-${f.org.id}`)).toMatchObject({ kind: "renewal", status: "unpaid", paymentLinkId: null });
     const renewalLinks = () => links.filter((link) => link.reference_id === `renew-${f.org.id}`);
     expect(renewalLinks()).toEqual([]);
-    const issued = outside.emails.find((email) => email.idempotencyKey === `billing-issued-renew-${f.org.id}`)!;
-    expect(issued.text).toContain("Auto-renew is on: we'll charge your Visa card ending 4242");
-    expect(issued.text).not.toMatch(/Pay online|reply to this email and we'll send you a payment link/);
+    // No issued email: nothing to do yet; the paid email carries the invoice (one email a month).
+    expect(outside.emails.filter((email) => email.idempotencyKey?.startsWith(`billing-issued-renew-${f.org.id}`))).toEqual([]);
+    expect((await row(`renew-${f.org.id}`)).issuedEmailAt).not.toBeNull();
     expect(await invoiceReminder(`renew-${f.org.id}`, new Date("2099-12-12T09:00:00Z"))).toBe(false);
     expect((await billingOverview(f.org.id) as Raw).dueInvoice).toMatchObject({ autoPay: true, payUrl: null });
 
@@ -206,7 +207,9 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect(await db.billingPayment.findUniqueOrThrow({ where: { id: rzpPayment("pay_renew") } })).toMatchObject({ status: "applied", razorpaySubscriptionId: rzpSub(1), paymentLinkId: null, feeInr: 50000 });
     const paid = outside.emails.filter((email) => email.idempotencyKey === `billing-paid-renew-${f.org.id}`);
     expect(paid).toHaveLength(1);
-    expect(paid[0].text).toContain("Your plan renewed: we charged your Visa card ending 4242.");
+    expect(paid[0].subject).toBe("Your TrainerTwin plan has renewed: payment of $300.00 received");
+    expect(paid[0].text).toContain("We've charged $300.00 to your saved card");
+    expect(paid[0].text).not.toMatch(/4242|Visa/);
     expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id, status: "applied", invoiceId: `renew-${f.org.id}` } })).toBe(1);
   });
 
@@ -242,6 +245,12 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     try { await syncAutoRenew(f.org.id, new Date(Date.parse(`${RENEWS_ON}T00:00:00Z`) + 2 * 86_400_000)); } finally { console.error = log; }
     expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_wrong") } })).toMatchObject({ status: "mismatch", invoiceId: null });
     expect(marks).toEqual([]);
+    // Staff are told once, to refund it; the customer isn't emailed.
+    const refund = emails(`billing-refund-needed-${rzpPayment("pay_wrong")}`);
+    expect(refund).toHaveLength(1);
+    expect(refund[0]).toMatchObject({ to: ["devops@foreverlearning.in"], subject: "Refund needed: $350.00 auto-renew charge for Minutes test" });
+    expect(refund[0].text).toContain(`https://dashboard.razorpay.com/app/payments/${rzpPayment("pay_wrong")}`);
+    expect(outside.emails.filter((email) => email.to.includes("accounts@example.com") && /refund/i.test(email.subject))).toEqual([]);
     expect((await row(`renew-${f.org.id}`)).status).toBe("unpaid");
   });
 
@@ -254,6 +263,10 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     await razorpayWebhook("subscription.pending", { subscription: { entity: subs.get(razorpaySubscriptionId) } });
     expect((await billingOverview(f.org.id) as Raw).autoRenew).toMatchObject({ status: "retrying" });
     expect(emails("billing-autorenew-failed-")).toHaveLength(1);
+    // The last day before it pauses: due 13 Dec, overdue from 14 Dec, 4 days more: pauses 18 Dec 00:00 UTC, so pay by 17 Dec.
+    expect(emails("billing-autorenew-failed-")[0].text).toContain("Pay by: 17 Dec 2099");
+    expect(emails("billing-autorenew-failed-")[0].text).toContain("before 17 Dec 2099");
+    expect(emails("billing-autorenew-failed-")[0].text).not.toMatch(/4242|Visa/);
     // Past its due date while Razorpay retries: not paused.
     expect(await invoiceOverdue(`renew-${f.org.id}`, new Date("2099-12-15T09:00:00Z"))).toMatchObject({ action: "none" });
     expect((await billing()).pausedAt).toBeNull();
@@ -266,7 +279,9 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect(await invoiceOverdue(`renew-${f.org.id}`, new Date("2099-12-15T09:00:00Z"))).toMatchObject({ action: "paused" });
     expect(await row(`renew-${f.org.id}`)).toMatchObject({ overdueEmailAt: expect.any(Date) });
     expect((await billing()).pausedAt).not.toBeNull();
-    expect(outside.emails.find((email) => email.idempotencyKey === `billing-paused-renew-${f.org.id}`)?.text).toContain(`Pay online: ${link.short_url}`);
+    const paused = outside.emails.find((email) => email.idempotencyKey === `billing-paused-renew-${f.org.id}`)!;
+    expect(paused.text).toContain(`Pay online: ${link.short_url}`);
+    expect(paused.text).toContain("We couldn't collect the payment for your plan renewal");
     expect((await billingOverview(f.org.id) as Raw).autoRenew).toMatchObject({ status: "stopped" });
   });
 
@@ -299,11 +314,31 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect(cancels).toEqual([rzpSub(1)]);
     expect(await live()).toMatchObject({ status: "ended", endReason: "turned_off" });
     expect(emails("billing-autorenew-off-")).toHaveLength(1);
-    expect((await row(`renew-${f.org.id}`)).paymentLinkId).toBe(links.find((link) => link.reference_id === `renew-${f.org.id}`)?.id);
+    const link = links.find((value) => value.reference_id === `renew-${f.org.id}`)!;
+    expect((await row(`renew-${f.org.id}`)).paymentLinkId).toBe(link.id);
+    // Not due yet: its invoice email goes now, with Pay now (the first one was skipped while auto-renew was to pay it).
+    const payNow = emails(`billing-issued-renew-${f.org.id}`);
+    expect(payNow).toHaveLength(1);
+    expect(payNow[0].idempotencyKey).toBe(`billing-issued-renew-${f.org.id}-paynow`);
+    expect(payNow[0].text).toContain(`Pay online: ${link.short_url}`);
+    expect(payNow[0].text).not.toContain("Auto-renew is on");
     await expect(turnOffAutoRenew(f.org.id)).rejects.toMatchObject({ status: 409 });
     // Razorpay's late cancelled event changes nothing more (no "stopped" email).
     await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
     expect(emails("billing-autorenew-stopped-")).toEqual([]);
+  });
+
+  test("rule 46: back to Pay now, an overdue renewal gets only the paused email, and a paid or linkless one none", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+    expect(await invoicePayNowEmail(id)).toBe(false); // no link yet: auto-renew still pays it
+    await turnOffAutoRenew(f.org.id);
+    expect(emails(`billing-issued-${id}`)).toHaveLength(1);
+    // Overdue (from 14 Dec): the paused email covers it.
+    expect(await invoicePayNowEmail(id, new Date("2099-12-14T00:00:00Z"))).toBe(false);
+    await db.billingInvoice.update({ where: { id }, data: { status: "paid" } });
+    expect(await invoicePayNowEmail(id)).toBe(false);
+    expect(emails(`billing-issued-${id}`)).toHaveLength(1);
   });
 
   test("rule 48: the bank or cardholder cancelling stops auto-renew with one email", async () => {
@@ -749,6 +784,10 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id); expect((await row(id)).paymentLinkId).toBeNull();
     subs.get(rzpSub(1))!.status = "cancelled"; await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
     expect((await row(id)).paymentLinkId).not.toBeNull(); expect(emails("billing-autorenew-stopped-")).toHaveLength(1);
+    expect(emails(`billing-issued-${id}`)).toHaveLength(1);
+    // Razorpay repeats the event: no second invoice email.
+    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
+    expect(emails(`billing-issued-${id}`)).toHaveLength(1);
   });
 
   test.each(["INR", "USD"])("rules 37, 39, 41: %s plan and captured charge retain currency and all fee fields", async (currency) => {

@@ -1,12 +1,12 @@
 import { db } from "@/lib/db";
 import { Prisma, type BillingAutoRenew } from "@/lib/generated/prisma/client";
-import { sendAutoRenewEmail, type AutoRenewEmailArgs } from "@/lib/email";
+import { sendAutoRenewEmail, sendRefundNeededEmail, type AutoRenewEmailArgs } from "@/lib/email";
 import { isBillingCurrency } from "@/lib/billing/currency";
 import { getInvoiceRaw, getSubscription, markInvoicePaid } from "@/lib/billing/meteroid";
 import { MeteroidError } from "@/lib/meteroid";
 import { formatMoney } from "@/lib/billing/pricing";
-import { cardLabel, PAYING_STATUSES } from "@/lib/billing/autorenew-state";
-import { BillingError, billingOf, detailsOf, invoiceOverdue, LIVE_SUBSCRIPTION, locked, recipients, shortDay, syncInvoice, viaMeteroid } from "@/lib/billing/billing";
+import { autoRenewWaitsUntil, cardLabel, PAYING_STATUSES } from "@/lib/billing/autorenew-state";
+import { BillingError, billingOf, detailsOf, invoiceOverdue, invoicePayNowEmail, LIVE_SUBSCRIPTION, locked, recipients, shortDay, syncInvoice, viaMeteroid } from "@/lib/billing/billing";
 import { ensurePaymentLink, recordFees } from "@/lib/billing/razorpay";
 import { orgName } from "@/lib/invite/person-email";
 import { studioUrl } from "@/lib/invite/links";
@@ -295,13 +295,16 @@ export async function autoRenewEvent(event: string, subscription: Pick<RazorpayS
 
 /**
  * Rule 46 / 48: auto-renew can no longer pay: its unpaid renewals go back to today's flow, a payment link each, and
- * an overdue one pauses the org (with the "plan paused" email). Best effort per invoice; the daily check repeats it.
+ * an overdue one pauses the org (with the "plan paused" email). One that had no link (auto-renew was going to pay it,
+ * so its issued email was skipped) and isn't overdue yet gets its invoice email now, with Pay now. Best effort per
+ * invoice; the daily check repeats it.
  */
 async function renewalsBackToPayNow(row: Pick<BillingAutoRenew, "orgId" | "meteroidSubscriptionId">) {
   const unpaid = await db.billingInvoice.findMany({ where: { orgId: row.orgId, kind: "renewal", status: "unpaid", subscriptionId: row.meteroidSubscriptionId } });
   for (const invoice of unpaid) {
     try {
       await ensurePaymentLink(invoice.id);
+      if (!invoice.paymentLinkId) await invoicePayNowEmail(invoice.id);
       await invoiceOverdue(invoice.id);
     } catch (error) {
       console.error(`[autorenew] ${row.orgId}: back to Pay now for ${invoice.number}:`, error instanceof Error ? error.message : error);
@@ -389,6 +392,9 @@ async function ageUnapplied(orgId: string, now: Date) {
   for (const charge of stale) {
     await db.billingAutoCharge.update({ where: { id: charge.id }, data: { status: "mismatch" } });
     console.error(`[autorenew] MISMATCH charge ${charge.id} (${charge.amount} ${charge.currency}) for org ${orgId}: no renewal invoice matches. Refund it in Razorpay.`);
+    // Staff only (rule 43), once per charge; the customer isn't emailed. A failed send is logged, not retried.
+    await sendRefundNeededEmail({ orgId, orgName: await orgName(orgId), paymentId: charge.id, amount: formatMoney(charge.amount, charge.currency), chargedAt: charge.chargedAt })
+      .catch((error: unknown) => console.error(`[autorenew] refund-needed email for ${charge.id}:`, error));
   }
   return stale.length;
 }
@@ -496,15 +502,19 @@ async function autoRenewEmailOnce(row: BillingAutoRenew, event: AutoRenewEmailAr
   const to = await recipients(row.orgId);
   if (!to.length) return false;
   const failures = event === "failed" ? `-${(fresh.nextChargeAt ?? fresh.updatedAt).toISOString().slice(0, 10)}` : "";
+  // Rule 45: the last day before the plan pauses, from the renewal auto-renew is retrying.
+  const retrying = event === "failed"
+    ? await db.billingInvoice.findFirst({ where: { orgId: row.orgId, kind: "renewal", status: "unpaid", subscriptionId: row.meteroidSubscriptionId, paymentLinkId: null }, orderBy: { dueDate: "desc" } })
+    : null;
   const result = await sendAutoRenewEmail({
     to,
     idempotencyKey: `billing-autorenew-${event}-${row.id}${failures}`,
     args: {
       event,
       orgName: await orgName(row.orgId),
-      card: row.cardLast4 ? cardLabel(row) : null,
       amount: formatMoney(row.amount, row.currency),
       nextCharge: fresh.nextChargeAt ? shortDay(fresh.nextChargeAt) : null,
+      payBy: retrying ? shortDay(new Date(autoRenewWaitsUntil(retrying.dueDate).getTime() - 86_400_000)) : null,
       billingUrl: `${studioUrl()}billing`,
     },
   });

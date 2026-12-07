@@ -17,7 +17,7 @@ import {
 } from "@/lib/billing/meteroid";
 import { formatMoney, MAX_PACKS, PACK_CREDITS, PACK_VALID_DAYS, packPrice } from "@/lib/billing/pricing";
 import { currencyFor, isBillingCurrency, PACK_PRICES } from "@/lib/billing/currency";
-import { cardLabel, payingAutoRenew } from "@/lib/billing/autorenew-state";
+import { payingAutoRenew } from "@/lib/billing/autorenew-state";
 import { billingDocument, receiptNumber, renderInvoice, renderReceipt } from "@/lib/billing/documents";
 import { closePaymentLink, ensurePaymentLink, reconcilePaymentLink } from "@/lib/billing/razorpay";
 import { orgName } from "@/lib/invite/person-email";
@@ -400,13 +400,7 @@ export async function invoicePaid(invoiceId: string, now = new Date()) {
     if (!stillOverdue) await db.orgBilling.updateMany({ where: { orgId: row.orgId, pausedAt: { not: null } }, data: { pausedAt: null } });
     // Said from the org's state now, so a retried step says the same thing.
     const paused = (await db.orgBilling.findUniqueOrThrow({ where: { orgId: row.orgId }, select: { pausedAt: true } })).pausedAt;
-    // Paid by auto-renew (rule 44): say which card was charged.
-    const auto = await db.billingAutoCharge.findUnique({ where: { invoiceId: row.id }, include: { autoRenew: { select: { cardNetwork: true, cardLast4: true } } } });
-    outcome = paused
-      ? "Your plan stays paused until the other overdue invoice is paid."
-      : auto
-        ? `Your plan renewed: we charged your ${cardLabel(auto.autoRenew)}.`
-        : "Your plan is active: calls and credits work as normal.";
+    outcome = paused ? "Your plan stays paused until the other overdue invoice is paid." : "Your plan is active: calls and credits work as normal.";
   } else if (row.kind === "pack") {
     outcome = `${row.credits} credits are being added to your organization (you'll get a separate email when they arrive).`;
   }
@@ -498,18 +492,22 @@ export async function receiptPdf(row: BillingInvoice) {
 /**
  * Sends one billing email for the invoice, once: the app's record of it is checked first (a retry days later doesn't
  * send it again), and Resend's key covers a retry while it's being sent. Returns whether it was sent now.
+ * `payNow`: the issued email again, for a renewal whose issued email auto-renew skipped and that is now paid as before
+ * (rule 46); its own Resend key, and it doesn't touch the marker.
  */
-async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null, now = new Date()) {
+async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null, now = new Date(), payNow = false) {
   const field = EMAIL_FIELD[event];
-  if (row[field]) return false;
-  // Rule 44: paid by auto-renew before its issued email went: one email only, the paid one (with this invoice).
-  if (event === "issued" && (await db.billingAutoCharge.count({ where: { invoiceId: row.id, status: "applied" } }))) {
+  if (row[field] && !payNow) return false;
+  const charged = (await db.billingAutoCharge.count({ where: { invoiceId: row.id, status: "applied" } })) > 0;
+  // Rule 44: auto-renew will charge this one (or already did): no issued email (the paid one carries the invoice), no
+  // Pay now, no reminder. The issued step is done: if auto-renew can't pay it after all, renewalsBackToPayNow sends it.
+  const auto = row.status === "unpaid" ? await payingAutoRenew(row, now) : null;
+  if (event === "issued" && !payNow && (charged || auto)) {
     await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
     return false;
   }
-  // Rule 44: auto-renew will charge this one: no Pay now, and no reminder.
-  const auto = row.status === "unpaid" ? await payingAutoRenew(row, now) : null;
   if (auto && event === "reminder") return false;
+  const autoRenew = event === "paid" && charged ? "charged" : event === "paused" && (await autoRenewFailed(row)) ? "failed" : auto ? "paying" : null;
   const to = await recipients(row.orgId);
   if (!to.length) {
     console.error(`[billing] ${row.orgId}: no one to email about ${row.number} (${event})`);
@@ -521,7 +519,7 @@ async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], 
   const result = await sendBillingEmail({
     to,
     attachments,
-    idempotencyKey: `billing-${event}-${row.id}`,
+    idempotencyKey: `billing-${event}-${row.id}${payNow ? "-paynow" : ""}`,
     args: {
       event,
       orgName: await orgName(row.orgId),
@@ -532,12 +530,33 @@ async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], 
       billingUrl: `${studioUrl()}billing`,
       payUrl: row.status === "unpaid" && !auto ? row.paymentLinkUrl : null,
       outcome,
-      autoCharge: auto ? { card: cardLabel(auto) } : null,
+      autoRenew,
     },
   });
   if (!result.success && result.error !== "RESEND_API_KEY is not set") throw new Error(`Billing email ${event} for ${row.number}: ${result.error}`);
-  await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
+  if (!payNow) await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
   return true;
+}
+
+/**
+ * Rules 45–46: auto-renew tried this renewal and couldn't charge it: its "payment didn't go through" email went around
+ * when the renewal arrived or after (Razorpay can charge before Meteroid issues it, rule 42), and no charge since
+ * (a charge clears it). An older failure (a later renewal of a halted auto-renew) doesn't count.
+ */
+async function autoRenewFailed(row: Pick<BillingInvoice, "orgId" | "kind" | "subscriptionId" | "createdAt">) {
+  if (row.kind !== "renewal" || !row.subscriptionId) return false;
+  const since = new Date(row.createdAt.getTime() - 2 * DAY_MS);
+  return (await db.billingAutoRenew.count({ where: { orgId: row.orgId, meteroidSubscriptionId: row.subscriptionId, failedEmailAt: { gte: since } } })) > 0;
+}
+
+/**
+ * Rule 46: a renewal auto-renew was meant to pay is back to Pay now before it's overdue: its invoice email, now with
+ * Pay now (its first issued email was skipped, rule 44). Overdue ones get the "plan paused" email instead.
+ */
+export async function invoicePayNowEmail(invoiceId: string, now = new Date()) {
+  const row = await db.billingInvoice.findUniqueOrThrow({ where: { id: invoiceId } });
+  if (row.status !== "unpaid" || !row.paymentLinkUrl || now >= overdueFrom(row.dueDate)) return false;
+  return emailOnce(row, "issued", null, now, true);
 }
 
 /** The invoice-issued workflow's email step. */
