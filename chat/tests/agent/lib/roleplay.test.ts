@@ -132,6 +132,18 @@ describe("client role play (kind ROLEPLAY with a SKILL.md)", () => {
     assert.equal(roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill: " " }), undefined);
   });
 
+  test("an interviewer is warm and still probing; an authored buyer keeps the terse client manner", () => {
+    const skill = "# Résumé round\nChallenge each claim.";
+    const interviewer = formatSessionSpec({ ...base, roleplay: roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { trainer_role: "Interviewer", learner_role: "Candidate" } }) });
+    assert.match(interviewer, /kind interviewer/);
+    assert.match(interviewer, /"Sure, take your time\."/);
+    assert.match(interviewer, /ask the same question again, shorter/);
+    assert.doesNotMatch(interviewer, /Never praise or thank them/);
+    const buyer = formatSessionSpec({ ...base, roleplay: roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { trainer_role: "Buyer", learner_role: "Agent" } }) });
+    assert.match(buyer, /Never praise or thank them/);
+    assert.doesNotMatch(buyer, /kind interviewer/);
+  });
+
   test("example lookup takes identity from the session and leaves the default side to Studio", async () => {
     process.env.COPILOT_SERVICE_SECRET ??= "test-secret";
     const calls: Record<string, unknown>[] = [];
