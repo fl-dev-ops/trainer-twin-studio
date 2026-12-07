@@ -25,6 +25,7 @@ import {
   ScrollPluginPackage,
   ScrollStrategy,
   useScroll,
+  useScrollCapability,
   useScrollPlugin,
   type PageLayout,
   type ScrollerLayout,
@@ -127,7 +128,7 @@ export type PDFViewerHandle = {
     options?: ScrollToOptions
   ) => void
   getViewportElement: () => HTMLDivElement | null
-  search?: (query: string) => void
+  search?: (query: string) => Promise<"highlighted" | "not_found" | "viewer_unavailable">
   searchExact?: (query: string) => Promise<"highlighted" | "not_found" | "viewer_unavailable">
   clearSearch?: () => void
 }
@@ -185,11 +186,26 @@ const THUMBNAIL_SIDEBAR_CLOSED_CLASS = "-ml-40"
 const PAGE_BASE_RENDER_MAX_SCALE = 1
 const PAGE_BASE_RENDER_DPR = 1
 const PDF_SEARCH_DEBOUNCE_MS = 300
+const PDF_HIGHLIGHT_TIMEOUT_MS = 6_000
 const TEXT_SELECTION_BACKGROUND = "rgba(59, 130, 246, 0.14)"
 const THUMBNAIL_FOCUS_RING_CLASS =
   "group-focus-visible/pdf-thumbnail-sidebar:ring-2 group-focus-visible/pdf-thumbnail-sidebar:ring-ring group-focus-visible/pdf-thumbnail-sidebar:ring-offset-1 group-focus-visible/pdf-thumbnail-sidebar:ring-offset-background"
 const DEFAULT_SCROLL_AREA_VIEWPORT_SELECTOR =
   '[data-slot="scroll-area-viewport"]'
+
+/**
+ * useScroll() builds a new scope object on every render. The search callback was keyed on it, so
+ * every search re-rendered the viewer, which made a new callback, which searched again: about 60
+ * searches a second while idle. Once a search fell back to a shorter phrase, each pass cleared the
+ * highlight before redrawing it (the blinking résumé line of 30 Nov 2026), and the busy engine
+ * left later highlight commands hanging. This scope is stable.
+ */
+function useStableScroll(documentId: string) {
+  const { state } = useScroll(documentId)
+  const { provides } = useScrollCapability()
+  const scoped = React.useMemo(() => provides?.forDocument(documentId) ?? null, [provides, documentId])
+  return { state, provides: scoped }
+}
 
 function resolveDefaultScrollAreaViewport(container: HTMLDivElement) {
   return container.querySelector<HTMLDivElement>(
@@ -744,7 +760,7 @@ function PDFViewerSearchControl({
   controlsDisabled: boolean
 }) {
   const { state, provides } = useSearch(documentId)
-  const { provides: scroll } = useScroll(documentId)
+  const { provides: scroll } = useStableScroll(documentId)
   const [searchDraft, setSearchDraft] = React.useState("")
   const [searchQuery, setSearchQuery] = React.useState("")
   const [isSearching, setIsSearching] = React.useState(false)
@@ -2122,7 +2138,7 @@ function PDFViewerInner({
   onUploadFile,
 }: PDFViewerInnerProps) {
   const { registry } = useRegistry()
-  const { state: scrollState, provides: scroll } = useScroll(documentId)
+  const { state: scrollState, provides: scroll } = useStableScroll(documentId)
   const { state: zoomState, provides: zoom } = useZoom(documentId)
   const { provides: thumbnails } = useThumbnailCapability()
   const { plugin: thumbnailPlugin } = useThumbnailPlugin()
@@ -2293,9 +2309,22 @@ function PDFViewerInner({
 
   const { state: searchState, provides: searchProvider } = useSearch(documentId)
 
+  // One search at a time: a newer call supersedes an older one instead of racing it (each search
+  // clears the highlight before it redraws). The last phrase found is kept so asking for it again
+  // leaves the highlight alone.
+  const searchGenerationRef = React.useRef(0)
+  const highlightedRef = React.useRef<{ query: string; target: string } | null>(null)
+
   const performSearch = React.useCallback(
     (rawQuery: string, exact = false): Promise<"highlighted" | "not_found" | "viewer_unavailable"> => {
       if (!searchProvider || !rawQuery?.trim()) return Promise.resolve("viewer_unavailable")
+      const current = searchProvider.getState()
+      const shown = highlightedRef.current
+      if (shown?.query === rawQuery.trim() && current.active && current.query === shown.target && current.total > 0) {
+        return Promise.resolve("highlighted")
+      }
+      const generation = ++searchGenerationRef.current
+      const superseded = () => generation !== searchGenerationRef.current
       const clean = rawQuery.replace(/[*_`#>]/g, " ").replace(/\s+/g, " ").trim()
       const words = clean.split(" ").filter(Boolean)
       const candidates = exact ? [rawQuery.trim()] : [
@@ -2307,12 +2336,25 @@ function PDFViewerInner({
       ].filter((q, idx, arr) => q.length >= 3 && arr.indexOf(q) === idx)
 
       return new Promise((resolve) => {
+        let settled = false
+        const finish = (status: "highlighted" | "not_found" | "viewer_unavailable", target?: string) => {
+          if (settled) return
+          settled = true
+          clearTimeout(deadline)
+          if (status === "highlighted" && target) highlightedRef.current = { query: rawQuery.trim(), target: target.trim() }
+          resolve(status)
+        }
+        // A search that never reports back must not hold up whoever is waiting on it.
+        const deadline = setTimeout(() => finish("viewer_unavailable"), PDF_HIGHLIGHT_TIMEOUT_MS)
         const tryNext = (idx: number) => {
-          if (idx >= candidates.length) return resolve("not_found")
+          if (superseded()) return finish("viewer_unavailable")
+          if (idx >= candidates.length) return finish("not_found")
           const target = candidates[idx]
+          highlightedRef.current = null
           searchProvider.startSearch()
           searchProvider.searchAllPages(target).wait(
             (result) => {
+              if (superseded()) return finish("viewer_unavailable")
               if (result.results.length > 0) {
                 searchProvider.goToResult(0)
                 const firstResult = result.results[0]
@@ -2330,12 +2372,12 @@ function PDFViewerInner({
                     : {}),
                   behavior: "auto",
                 })
-                resolve("highlighted")
+                finish("highlighted", target)
               } else {
                 tryNext(idx + 1)
               }
             },
-            () => exact ? resolve("viewer_unavailable") : tryNext(idx + 1)
+            () => exact ? finish("viewer_unavailable") : tryNext(idx + 1)
           )
         }
         tryNext(0)
@@ -2344,9 +2386,13 @@ function PDFViewerInner({
     [scroll, searchProvider]
   )
 
+  // Only when the query itself changes, never on a re-render.
+  const initialSearchRunRef = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!initialSearchQuery?.trim() || !searchProvider) return
-    performSearch(initialSearchQuery)
+    const query = initialSearchQuery?.trim()
+    if (!query || !searchProvider || initialSearchRunRef.current === query) return
+    initialSearchRunRef.current = query
+    void performSearch(query)
   }, [initialSearchQuery, performSearch, searchProvider])
 
   React.useImperativeHandle(
@@ -2371,9 +2417,7 @@ function PDFViewerInner({
         })
       },
       getViewportElement: () => viewportElementRef.current,
-      search: (query: string) => {
-        void performSearch(query)
-      },
+      search: (query: string) => performSearch(query),
       searchExact: (query: string) => performSearch(query, true),
       clearSearch: () => {
         searchProvider?.stopSearch()

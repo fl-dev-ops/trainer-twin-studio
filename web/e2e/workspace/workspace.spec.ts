@@ -125,6 +125,36 @@ test("PDF loads, an image loads, and real presentation navigation uses zero-base
   expect(await command("workspace_request", { method: "workspace.presentation", action: "set_zoom", payload: { percent: 150 } })).toMatchObject({ result: { result: { zoom: 150 } } });
 });
 
+test("a résumé highlight stays on through re-renders, and a missed phrase never stalls later commands", async ({ page }) => {
+  // 30 Nov 2026, a live interview: the highlight blinked on and off as the page re-rendered, and after one missed
+  // phrase the page never finished a command again (every later highlight, and the hang-up, timed out at 30 s).
+  await visit(page);
+  await page.getByRole("button", { name: "Re-render continuously" }).click();
+  expect(await open("open_pdf", { fileId: contextId })).toMatchObject({ status: "completed" });
+  const highlight = page.locator('[style*="rgba(249, 115, 22"]');
+  expect(await open("highlight_document", { fileId: contextId, highlightQuery: "Built reliable distributed systems" })).toMatchObject({ status: "completed" });
+  await expect(highlight.first()).toBeVisible();
+  // Count every time a highlight box leaves the page: a redraw is fast enough to slip between screenshots.
+  await page.evaluate(() => {
+    const w = window as unknown as { highlightRemovals: number };
+    w.highlightRemovals = 0;
+    new MutationObserver((records) => {
+      for (const record of records) for (const node of record.removedNodes) {
+        if (node instanceof HTMLElement && (node.matches('[style*="rgba(249, 115, 22"]') || node.querySelector('[style*="rgba(249, 115, 22"]'))) w.highlightRemovals += 1;
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await page.waitForTimeout(3_000);
+  expect(await page.evaluate(() => (window as unknown as { highlightRemovals: number }).highlightRemovals)).toBe(0);
+  const startedAt = Date.now();
+  expect(await open("highlight_document", { fileId: contextId, highlightQuery: "This phrase does not occur in the document" })).toMatchObject({ status: "failed" });
+  expect(await open("highlight_document", { fileId: contextId, highlightQuery: "reduced latency by forty percent" })).toMatchObject({ status: "completed" });
+  expect(await open("highlight_document", { fileId: contextId, highlightQuery: "reduced latency by forty percent" })).toMatchObject({ status: "completed" });
+  expect(Date.now() - startedAt).toBeLessThan(15_000);
+  await expect(highlight.first()).toBeVisible();
+  expect(Number(await page.getByTestId("ticks").textContent())).toBeGreaterThan(20);
+});
+
 test("replaying a confirmed PDF highlight returns the saved result without reopening the viewer", async ({ page }) => {
   await visit(page);
   expect(await open("open_pdf", { fileId: contextId })).toMatchObject({ status: "completed" });
