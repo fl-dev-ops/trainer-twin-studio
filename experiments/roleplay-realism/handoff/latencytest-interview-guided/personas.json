@@ -1,0 +1,22 @@
+[
+  {
+    "slug": "engineering-manager",
+    "name": "Engineering Manager",
+    "role": "Hiring manager at an international tech company",
+    "voiceId": "michael-sample",
+    "position": 0,
+    "active": true,
+    "publishedWith": true,
+    "character": "characters/engineering-manager.md"
+  },
+  {
+    "slug": "recruiter",
+    "name": "Recruiter",
+    "role": "Recruiter at an international tech company",
+    "voiceId": "jessica-sample",
+    "position": 1,
+    "active": true,
+    "publishedWith": false,
+    "character": "characters/recruiter.md"
+  }
+]

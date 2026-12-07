@@ -1,0 +1,8 @@
+{
+  "preUpload": true,
+  "callMinutes": 6,
+  "duringUpload": false,
+  "preScreenshare": false,
+  "autoShareReport": false,
+  "preUploadRequired": false
+}

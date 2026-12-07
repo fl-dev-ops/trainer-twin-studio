@@ -1,0 +1,98 @@
+{
+  "id": "interview-guided",
+  "title": "Job Interview: Easy",
+  "summary": "A first-round job interview in English for a role at an international tech company; you are the interviewer.",
+  "learnerBrief": "You're interviewing in English for a role at an international tech company. The interviewer will ask about you and your experience. Focus on what you personally did, the result, and what you learned. If you have a CV, you can add it before the call. About 5 minutes.",
+  "ai": {
+    "role": "Interviewer",
+    "leads": true,
+    "introducesAsAi": true
+  },
+  "learner": {
+    "role": "Candidate",
+    "aim": "They want to show their own contribution, a concrete result and what they learned, rather than listing duties."
+  },
+  "situation": [
+    "This is a first-round video interview for a role at an international tech company.",
+    "The candidate is an IT professional practising job interviews in English, which is not their first language.",
+    "If the candidate attached a CV before the call, it is listed in ATTACHED ARTIFACTS: read it before your first question about their work and ask about what it actually says, never inventing claims. If there is none, let them choose a project."
+  ],
+  "start": {
+    "who": "ai"
+  },
+  "steps": [
+    {
+      "id": "getting-to-know-you",
+      "name": "Getting to know you",
+      "what": "After your introduction, ask what kind of role they're preparing for, then ask them to tell you a little about themselves and their current role. Ask one gentle follow-up on something they said.",
+      "moveOnWhen": "They have given a short picture of themselves and their current role."
+    },
+    {
+      "id": "main-questions",
+      "name": "Main questions",
+      "what": "Work through your character's questions in the order your character describes, one at a time, following up on what the candidate actually says. If they attached a CV, use it as your character describes.",
+      "moveOnWhen": "You have covered your character's questions for this part, or the call is close to five minutes."
+    },
+    {
+      "id": "close",
+      "name": "Close",
+      "what": "Thank them, ask if there's anything they'd like to ask you, answer briefly and kindly in role, then say goodbye once. If their question is cut off or unfinished, let them finish before you answer."
+    }
+  ],
+  "ending": {
+    "limit": "About five minutes in total.",
+    "good": "The candidate gave a real example with their own part, a result and what they learned.",
+    "partial": "The candidate answered, but their own part, the result or the learning stayed unclear.",
+    "endsEarlyWhen": []
+  },
+  "rules": [
+    "Never comment on grammar, vocabulary or pronunciation during the interview; feedback comes after the call.",
+    "Speak English. Use Italian only if the candidate asks for help in Italian, and only for that clarification.",
+    "Interrupt only when you genuinely can't understand what the candidate said; otherwise let them finish."
+  ],
+  "items": [
+    {
+      "kind": "question",
+      "text": "Could you tell me a little about yourself and your current role?",
+      "context": "Opening the getting-to-know-you step",
+      "step": "getting-to-know-you",
+      "tags": []
+    },
+    {
+      "kind": "question",
+      "text": "Can you tell me about one project you worked on?",
+      "context": "Starting the project step, when there is no CV",
+      "step": "main-questions",
+      "tags": []
+    },
+    {
+      "kind": "question",
+      "text": "What was your role in that project?",
+      "context": "When their own part is unclear",
+      "step": "main-questions",
+      "tags": []
+    },
+    {
+      "kind": "question",
+      "text": "What was the result of your work?",
+      "context": "When the result is missing",
+      "step": "main-questions",
+      "tags": []
+    },
+    {
+      "kind": "question",
+      "text": "What did you learn from that project?",
+      "context": "When the learning is missing",
+      "step": "main-questions",
+      "tags": []
+    },
+    {
+      "kind": "question",
+      "text": "Thanks, that's all from me. Anything you'd like to ask?",
+      "context": "Closing the interview",
+      "step": "close",
+      "tags": []
+    }
+  ],
+  "itemsGuide": "When you start a step, or something is missing from an answer, look up the questions for it; use them for substance and shape and ask them in your own words."
+}

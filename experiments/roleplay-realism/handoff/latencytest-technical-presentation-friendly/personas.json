@@ -1,0 +1,22 @@
+[
+  {
+    "slug": "senior-business-executive",
+    "name": "Senior Business Executive",
+    "role": "Senior business executive without a technical background",
+    "voiceId": "michael-sample",
+    "position": 0,
+    "active": true,
+    "publishedWith": true,
+    "character": "characters/senior-business-executive.md"
+  },
+  {
+    "slug": "client-business-stakeholder",
+    "name": "Client / Business Stakeholder",
+    "role": "Client or business stakeholder without a technical background",
+    "voiceId": "jessica-sample",
+    "position": 1,
+    "active": true,
+    "publishedWith": false,
+    "character": "characters/client-business-stakeholder.md"
+  }
+]

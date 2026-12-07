@@ -1,0 +1,32 @@
+[
+  {
+    "slug": "adam-us-dentist",
+    "name": "Adam Miller",
+    "role": "Property buyer",
+    "voiceId": "oliver-sample",
+    "position": 0,
+    "active": true,
+    "publishedWith": true,
+    "character": "characters/adam-us-dentist.md"
+  },
+  {
+    "slug": "cedric-agent-buyer",
+    "name": "Cedric Dubois",
+    "role": "Property buyer",
+    "voiceId": "ethan-sample",
+    "position": 1,
+    "active": true,
+    "publishedWith": false,
+    "character": "characters/cedric-agent-buyer.md"
+  },
+  {
+    "slug": "anna-jlt-window-shopper",
+    "name": "Anna Novak",
+    "role": "Property buyer",
+    "voiceId": "olivia-sample",
+    "position": 2,
+    "active": true,
+    "publishedWith": false,
+    "character": "characters/anna-jlt-window-shopper.md"
+  }
+]

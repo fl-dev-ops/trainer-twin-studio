@@ -35,7 +35,7 @@ _provider: TracerProvider | None = None
 
 def session_attributes() -> dict[str, AttributeValue]:
     """Grouping attributes for the current job: Langfuse session/user ids and
-    room metadata corners (sessionId, orgId, userId) kept as span attributes."""
+    room metadata corners (sessionId, orgId, userId, agent kind and slug) kept as span attributes."""
     ctx = get_job_context(required=False)
     if ctx is None:
         return {}
@@ -51,6 +51,8 @@ def session_attributes() -> dict[str, AttributeValue]:
         ("userId", "user.id"),
         ("orgId", "trainer.org.id"),
         ("sessionId", "trainer.session_id"),
+        ("agent_kind", "trainer.agent_kind"),
+        ("agentSlug", "trainer.agent_slug"),
     ):
         value = str(meta.get(key) or "").strip()
         if value:
