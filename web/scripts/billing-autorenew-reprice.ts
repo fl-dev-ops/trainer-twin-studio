@@ -45,7 +45,15 @@ if (amount === live.amount) {
     process.exit(1);
   }
   const plan = await createPlan({ period: cycle[0], interval: cycle[1], amount, currency: live.currency, name: `TrainerTwin ${sub.planName}`.slice(0, 100), notes: { orgId: org.id, meteroidSubscriptionId: live.meteroidSubscriptionId } });
-  await changeSubscriptionPlan(live.razorpaySubscriptionId, plan.id);
+  try {
+    await changeSubscriptionPlan(live.razorpaySubscriptionId, plan.id);
+  } catch (error) {
+    if (!(error instanceof Error && /cycle start is in future/i.test(error.message))) throw error;
+    console.log(`refusing: Razorpay can't change ${slug}'s price before its first billing cycle starts.`);
+    console.log("Ask the customer to turn auto-renew off and on again on the Billing page (it then uses the new price).");
+    await db.$disconnect();
+    process.exit(1);
+  }
   await db.billingAutoRenew.update({ where: { id: live.id }, data: { razorpayPlanId: plan.id, amount } });
   console.log(`moved ${live.razorpaySubscriptionId} to ${plan.id} from its next charge`);
 }
