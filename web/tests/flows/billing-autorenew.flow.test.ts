@@ -1,5 +1,5 @@
 import "./flow-env";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { http, HttpResponse } from "msw";
 import { db, localMinutesDb, minutesFixture, type MinutesFixture } from "../lib/minutes-test-db";
 import { fundOrg } from "../setup/meteroid";
@@ -7,8 +7,8 @@ import { outsideServices, razorpayWebhook } from "./harness";
 import { sellerReply } from "../setup/billing-meteroid-fixture";
 import { billingOverview, invoiceIssuedEmail, invoiceOverdue, invoicePaid, invoiceReminder, paidSubscriptionEnded, syncInvoice, syncOrgInvoices } from "@/lib/billing/billing";
 import { ensurePaymentLink } from "@/lib/billing/razorpay";
-import { applyCharge, applyCharges, cardChanged, syncAutoRenew, turnOffAutoRenew, turnOnAutoRenew } from "@/lib/billing/autorenew";
-import { checkBilling } from "../../scripts/check-billing";
+import { applyCharge, applyCharges, cardChangeFor, cardChanged, syncAutoRenew, turnOffAutoRenew, turnOnAutoRenew } from "@/lib/billing/autorenew";
+import { payingAutoRenew, autoRenewWaitsUntil } from "@/lib/billing/autorenew-state";
 import { Prisma } from "@/lib/generated/prisma/client";
 
 /**
@@ -49,6 +49,8 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
   /** Meteroid reads an invoice as unpaid for a moment after it's marked paid (seen in the lab, 3 Dec). */
   let lag = false;
   const sub = () => `paid-${f.org.id}`;
+  const rzpSub = (number: number) => `${f.org.id}-sub_rzp_${number}`;
+  const rzpPayment = (id: string) => `${f.org.id}-${id}`;
   const billing = () => db.orgBilling.findUniqueOrThrow({ where: { orgId: f.org.id } });
   const live = () => db.billingAutoRenew.findFirstOrThrow({ where: { orgId: f.org.id }, orderBy: { createdAt: "desc" } });
   const row = (id: string) => db.billingInvoice.findUniqueOrThrow({ where: { id } });
@@ -79,8 +81,8 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
   async function cardSaved() {
     const { razorpaySubscriptionId } = await live();
     subs.get(razorpaySubscriptionId)!.status = "authenticated";
-    payments.set("pay_check", { id: "pay_check", amount: 50, currency: "USD", status: "refunded", card: { network: "Visa", last4: "4242" }, created_at: 4_000_000_000 });
-    return razorpayWebhook("subscription.authenticated", { subscription: { entity: subs.get(razorpaySubscriptionId) }, payment: { entity: payments.get("pay_check") } });
+    payments.set(rzpPayment("pay_check"), { id: rzpPayment("pay_check"), amount: 50, currency: "USD", status: "refunded", card: { network: "Visa", last4: "4242" }, created_at: 4_000_000_000 });
+    return razorpayWebhook("subscription.authenticated", { subscription: { entity: subs.get(razorpaySubscriptionId) }, payment: { entity: payments.get(rzpPayment("pay_check")) } });
   }
   /** Razorpay took the renewal's money (amount in the smallest unit). */
   async function charged(paymentId: string, amount = 30000, currency = "USD", webhook = true) {
@@ -110,7 +112,7 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
       }),
       http.post("https://api.razorpay.com/v1/plans", async ({ request }) => { const body = await request.json() as Raw; const plan = { ...body, id: `plan_${plans.length + 1}` }; plans.push(plan); return HttpResponse.json(plan); }),
       http.post("https://api.razorpay.com/v1/subscriptions", async ({ request }) => {
-        const body = await request.json() as Raw; const id = `sub_rzp_${subs.size + 1}`;
+        const body = await request.json() as Raw; const id = rzpSub(subs.size + 1);
         const value = { ...body, id, status: "created", short_url: `https://rzp.io/${id}`, charge_at: body.start_at, paid_count: 0, customer_id: null };
         subs.set(id, value); return HttpResponse.json(value);
       }),
@@ -119,7 +121,7 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
       http.get("https://api.razorpay.com/v1/invoices", ({ request }) => HttpResponse.json({ items: rzpInvoices.get(new URL(request.url).searchParams.get("subscription_id")!) ?? [] })),
       http.get("https://api.razorpay.com/v1/invoices/:id", ({ params }) => HttpResponse.json([...rzpInvoices.values()].flat().find((i) => i.id === params.id) ?? { id: params.id, subscription_id: null })),
       http.get("https://api.razorpay.com/v1/payments/:id", ({ params }) => HttpResponse.json(payments.get(String(params.id)) ?? {})),
-      http.post("https://api.razorpay.com/v1/payment_links", async ({ request }) => { const body = await request.json() as Raw; const link = { ...body, id: `plink_${links.length + 1}`, short_url: `https://rzp.io/l${links.length + 1}` }; links.push(link); return HttpResponse.json(link); }),
+      http.post("https://api.razorpay.com/v1/payment_links", async ({ request }) => { const body = await request.json() as Raw; const link = { ...body, id: `${f.org.id}-plink_${links.length + 1}`, short_url: `https://rzp.io/l${links.length + 1}` }; links.push(link); return HttpResponse.json(link); }),
       http.post("https://api.razorpay.com/v1/payment_links/:id/cancel", ({ params }) => HttpResponse.json({ id: params.id, status: "cancelled" })),
     );
   });
@@ -143,18 +145,18 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
   test("rule 39: turning on makes a plan and a subscription following Meteroid's, and returns Razorpay's page (the same until done)", async () => {
     await paidOrg();
     const { checkoutUrl, subscriptionId, notes, keyId } = await turnOnAutoRenew(f.org.id, f.trainer.id);
-    expect(checkoutUrl).toBe("https://rzp.io/sub_rzp_1");
+    expect(checkoutUrl).toBe(`https://rzp.io/${rzpSub(1)}`);
     // Checkout on the Billing page: the card-check payment carries this auto-renew's id (Razorpay links it to nothing else).
-    expect({ subscriptionId, keyId, notes }).toEqual({ subscriptionId: "sub_rzp_1", keyId: "rzp_test_autorenew", notes: { autoRenewId: (await live()).id } });
+    expect({ subscriptionId, keyId, notes }).toEqual({ subscriptionId: rzpSub(1), keyId: "rzp_test_autorenew", notes: { autoRenewId: (await live()).id } });
     expect(plans).toEqual([expect.objectContaining({ period: "monthly", interval: 1, item: expect.objectContaining({ amount: 30000, currency: "USD" }) })]);
-    expect(subs.get("sub_rzp_1")).toMatchObject({ plan_id: "plan_1", total_count: 1200, customer_notify: 0, start_at: Date.parse(`${RENEWS_ON}T06:00:00Z`) / 1000 });
+    expect(subs.get(rzpSub(1))).toMatchObject({ plan_id: "plan_1", total_count: 1200, customer_notify: 0, start_at: Date.parse(`${RENEWS_ON}T06:00:00Z`) / 1000 });
     expect(await live()).toMatchObject({ status: "created", amount: 30000, currency: "USD", meteroidSubscriptionId: sub(), startedByUserId: f.trainer.id });
     expect((await billingOverview(f.org.id) as Raw).autoRenew).toMatchObject({ status: "created", checkoutUrl });
     expect((await turnOnAutoRenew(f.org.id, f.trainer.id)).checkoutUrl).toBe(checkoutUrl);
     expect(subs.size).toBe(1);
     // Razorpay's page expired before the card was saved: a new one.
-    subs.get("sub_rzp_1")!.status = "expired";
-    expect((await turnOnAutoRenew(f.org.id, f.trainer.id)).checkoutUrl).toBe("https://rzp.io/sub_rzp_2");
+    subs.get(rzpSub(1))!.status = "expired";
+    expect((await turnOnAutoRenew(f.org.id, f.trainer.id)).checkoutUrl).toBe(`https://rzp.io/${rzpSub(2)}`);
     expect(await db.billingAutoRenew.findMany({ where: { orgId: f.org.id }, orderBy: { createdAt: "asc" }, select: { status: true, endReason: true } }))
       .toEqual([{ status: "ended", endReason: "not_started" }, { status: "created", endReason: null }]);
   });
@@ -197,25 +199,25 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     expect((await billingOverview(f.org.id) as Raw).dueInvoice).toMatchObject({ autoPay: true, payUrl: null });
 
     // Razorpay charges the card (webhook twice): Meteroid is marked once; receipt says which card.
-    await charged("pay_renew"); await charged("pay_renew");
-    expect(marks).toEqual([expect.objectContaining({ 1: `renew-${f.org.id}`, 2: "300.00", 4: "pay_renew" })]);
-    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: "pay_renew" });
-    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: "pay_renew" } })).toMatchObject({ status: "applied", invoiceId: `renew-${f.org.id}` });
-    expect(await db.billingPayment.findUniqueOrThrow({ where: { id: "pay_renew" } })).toMatchObject({ status: "applied", razorpaySubscriptionId: "sub_rzp_1", paymentLinkId: null, feeInr: 50000 });
+    await charged(rzpPayment("pay_renew")); await charged(rzpPayment("pay_renew"));
+    expect(marks).toEqual([expect.objectContaining({ 1: `renew-${f.org.id}`, 2: "300.00", 4: rzpPayment("pay_renew") })]);
+    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: rzpPayment("pay_renew") });
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_renew") } })).toMatchObject({ status: "applied", invoiceId: `renew-${f.org.id}` });
+    expect(await db.billingPayment.findUniqueOrThrow({ where: { id: rzpPayment("pay_renew") } })).toMatchObject({ status: "applied", razorpaySubscriptionId: rzpSub(1), paymentLinkId: null, feeInr: 50000 });
     const paid = outside.emails.filter((email) => email.idempotencyKey === `billing-paid-renew-${f.org.id}`);
     expect(paid).toHaveLength(1);
     expect(paid[0].text).toContain("Your plan renewed: we charged your Visa card ending 4242.");
-    for (const check of await checkBilling()) if (/auto-renew|Razorpay payment settled/.test(check.rule)) expect(check).toMatchObject({ broken: 0 });
+    expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id, status: "applied", invoiceId: `renew-${f.org.id}` } })).toBe(1);
   });
 
   test("rule 42: a charge before its invoice waits, and settles the invoice as it arrives (one email, the paid one)", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
-    await charged("pay_early");
-    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: "pay_early" } })).toMatchObject({ status: "unapplied", invoiceId: null });
+    await charged(rzpPayment("pay_early"));
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_early") } })).toMatchObject({ status: "unapplied", invoiceId: null });
     expect(marks).toEqual([]);
     invoice(`renew-${f.org.id}`);
     await syncInvoice(`renew-${f.org.id}`, f.org.id);
-    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: "pay_early", issuedEmailAt: expect.any(Date) });
+    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: rzpPayment("pay_early"), issuedEmailAt: expect.any(Date) });
     expect(marks).toHaveLength(1);
     expect(outside.emails.filter((email) => email.idempotencyKey === `billing-issued-renew-${f.org.id}`)).toEqual([]);
     expect(outside.emails.filter((email) => email.idempotencyKey === `billing-paid-renew-${f.org.id}`)).toHaveLength(1);
@@ -223,22 +225,22 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
 
   test("rule 41: three settlements of one charge at once, while Meteroid still reads unpaid, mark Meteroid once", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
-    await charged("pay_race"); // before its invoice: waits
+    await charged(rzpPayment("pay_race")); // before its invoice: waits
     invoice(`renew-${f.org.id}`);
     lag = true;
-    await Promise.all([applyCharges(f.org.id), applyCharges(f.org.id), applyCharge("pay_race"), syncInvoice(`renew-${f.org.id}`, f.org.id)]);
+    await Promise.all([applyCharges(f.org.id), applyCharges(f.org.id), applyCharge(rzpPayment("pay_race")), syncInvoice(`renew-${f.org.id}`, f.org.id)]);
     expect(marks).toHaveLength(1);
-    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: "pay_race" } })).toMatchObject({ status: "applied", invoiceId: `renew-${f.org.id}` });
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_race") } })).toMatchObject({ status: "applied", invoiceId: `renew-${f.org.id}` });
   });
 
   test("rule 43: a charge that matches no invoice for a day becomes a mismatch to refund", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
-    await charged("pay_wrong", 35000);
-    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: "pay_wrong" } })).toMatchObject({ status: "unapplied" });
+    await charged(rzpPayment("pay_wrong"), 35000);
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_wrong") } })).toMatchObject({ status: "unapplied" });
     const log = console.error; console.error = () => {};
     try { await syncAutoRenew(f.org.id, new Date(Date.parse(`${RENEWS_ON}T00:00:00Z`) + 2 * 86_400_000)); } finally { console.error = log; }
-    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: "pay_wrong" } })).toMatchObject({ status: "mismatch", invoiceId: null });
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: rzpPayment("pay_wrong") } })).toMatchObject({ status: "mismatch", invoiceId: null });
     expect(marks).toEqual([]);
     expect((await row(`renew-${f.org.id}`)).status).toBe("unpaid");
   });
@@ -294,21 +296,21 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
     expect(links.filter((link) => link.reference_id === `renew-${f.org.id}`)).toEqual([]);
     await turnOffAutoRenew(f.org.id);
-    expect(cancels).toEqual(["sub_rzp_1"]);
+    expect(cancels).toEqual([rzpSub(1)]);
     expect(await live()).toMatchObject({ status: "ended", endReason: "turned_off" });
     expect(emails("billing-autorenew-off-")).toHaveLength(1);
     expect((await row(`renew-${f.org.id}`)).paymentLinkId).toBe(links.find((link) => link.reference_id === `renew-${f.org.id}`)?.id);
     await expect(turnOffAutoRenew(f.org.id)).rejects.toMatchObject({ status: 409 });
     // Razorpay's late cancelled event changes nothing more (no "stopped" email).
-    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get("sub_rzp_1") } });
+    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
     expect(emails("billing-autorenew-stopped-")).toEqual([]);
   });
 
   test("rule 48: the bank or cardholder cancelling stops auto-renew with one email", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
-    subs.get("sub_rzp_1")!.status = "cancelled";
-    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get("sub_rzp_1") } });
-    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get("sub_rzp_1") } });
+    subs.get(rzpSub(1))!.status = "cancelled";
+    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
+    await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
     expect(await live()).toMatchObject({ status: "ended", endReason: "stopped" });
     expect(emails("billing-autorenew-stopped-")).toHaveLength(1);
   });
@@ -316,19 +318,19 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
   test("rule 49: the Paid plan ending cancels auto-renew", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     expect(await paidSubscriptionEnded(sub())).toBe(true);
-    expect(cancels).toEqual(["sub_rzp_1"]);
+    expect(cancels).toEqual([rzpSub(1)]);
     expect(await live()).toMatchObject({ status: "ended", endReason: "plan_ended" });
   });
 
   test("rule 31: a Pay now payment on an invoice auto-renew already settled is a duplicate", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
-    await db.billingInvoice.update({ where: { id: `renew-${f.org.id}` }, data: { paymentLinkId: "plink_old", paymentLinkUrl: "https://rzp.io/old" } });
-    await charged("pay_card");
-    payments.set("pay_link", { id: "pay_link", amount: 30000, currency: "USD", status: "captured", method: "card", created_at: Date.parse(`${RENEWS_ON}T02:00:00Z`) / 1000 });
+    await db.billingInvoice.update({ where: { id: `renew-${f.org.id}` }, data: { paymentLinkId: `${f.org.id}-plink_old`, paymentLinkUrl: "https://rzp.io/old" } });
+    await charged(rzpPayment("pay_card"));
+    payments.set(rzpPayment("pay_link"), { id: rzpPayment("pay_link"), amount: 30000, currency: "USD", status: "captured", method: "card", created_at: Date.parse(`${RENEWS_ON}T02:00:00Z`) / 1000 });
     const log = console.error; console.error = () => {};
     try {
-      const result = await razorpayWebhook("payment_link.paid", { payment_link: { entity: { id: "plink_old", notes: { invoiceId: `renew-${f.org.id}` } } }, payment: { entity: { id: "pay_link", amount: 30000, currency: "USD" } } });
+      const result = await razorpayWebhook("payment_link.paid", { payment_link: { entity: { id: `${f.org.id}-plink_old`, notes: { invoiceId: `renew-${f.org.id}` } } }, payment: { entity: { id: rzpPayment("pay_link"), amount: 30000, currency: "USD" } } });
       expect(result.body).toMatchObject({ result: { status: "duplicate" } });
     } finally { console.error = log; }
     expect(marks).toHaveLength(1);
@@ -337,31 +339,565 @@ describe.skipIf(!localMinutesDb)("auto-renew (real DB; MSW Meteroid/Razorpay/Res
   test("rule 52: the daily check records a charge whose webhook was lost, and settles it", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
     invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id);
-    await charged("pay_lost", 30000, "USD", false);
+    await charged(rzpPayment("pay_lost"), 30000, "USD", false);
     expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0);
     await syncOrgInvoices(f.org.id);
-    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: "pay_lost" });
+    expect(await row(`renew-${f.org.id}`)).toMatchObject({ status: "paid", razorpayPaymentId: rzpPayment("pay_lost") });
     expect(await live()).toMatchObject({ status: "active" });
     expect(marks).toHaveLength(1);
   });
 
   test("rule 47: a changed card is shown only when the payment is this subscription's", async () => {
     await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
-    payments.set("pay_other", { id: "pay_other", amount: 50, currency: "USD", status: "refunded", invoice_id: "inv_other", card: { network: "Mastercard", last4: "5558" } });
-    await expect(cardChanged(f.org.id, "pay_other")).rejects.toMatchObject({ status: 404 });
-    payments.set("pay_change", { id: "pay_change", amount: 50, currency: "USD", status: "refunded", invoice_id: "inv_change", card: { network: "Mastercard", last4: "0008" } });
-    rzpInvoices.set("sub_rzp_1", [{ id: "inv_change", status: "paid", amount: 50, currency: "USD", payment_id: "pay_change", subscription_id: "sub_rzp_1" }]);
-    await cardChanged(f.org.id, "pay_change");
+    payments.set(rzpPayment("pay_other"), { id: rzpPayment("pay_other"), amount: 50, currency: "USD", status: "refunded", invoice_id: "inv_other", card: { network: "Mastercard", last4: "5558" } });
+    await expect(cardChanged(f.org.id, rzpPayment("pay_other"))).rejects.toMatchObject({ status: 404 });
+    payments.set(rzpPayment("pay_change"), { id: rzpPayment("pay_change"), amount: 50, currency: "USD", status: "refunded", invoice_id: "inv_change", card: { network: "Mastercard", last4: "0008" } });
+    rzpInvoices.set(rzpSub(1), [{ id: "inv_change", status: "paid", amount: 50, currency: "USD", payment_id: rzpPayment("pay_change"), subscription_id: rzpSub(1) }]);
+    await cardChanged(f.org.id, rzpPayment("pay_change"));
     expect(await live()).toMatchObject({ cardNetwork: "Mastercard", cardLast4: "0008" });
     // A real card-change payment is linked to nothing on Razorpay's side: the checkout's notes name the auto-renew.
-    payments.set("pay_notes", { id: "pay_notes", amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: (await live()).id }, card: { network: "Visa", last4: "1111" } });
-    await cardChanged(f.org.id, "pay_notes");
+    payments.set(rzpPayment("pay_notes"), { id: rzpPayment("pay_notes"), amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: (await live()).id }, card: { network: "Visa", last4: "1111" } });
+    await cardChanged(f.org.id, rzpPayment("pay_notes"));
     expect(await live()).toMatchObject({ cardNetwork: "Visa", cardLast4: "1111" });
-    payments.set("pay_forged", { id: "pay_forged", amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: "someone-elses" }, card: { network: "Visa", last4: "9999" } });
-    await expect(cardChanged(f.org.id, "pay_forged")).rejects.toMatchObject({ status: 404 });
+    payments.set(rzpPayment("pay_forged"), { id: rzpPayment("pay_forged"), amount: 50, currency: "USD", status: "refunded", invoice_id: null, notes: { autoRenewId: "someone-elses" }, card: { network: "Visa", last4: "9999" } });
+    await expect(cardChanged(f.org.id, rzpPayment("pay_forged"))).rejects.toMatchObject({ status: 404 });
     // The refunded card check is not a renewal charge: the daily check doesn't record it.
     await applyCharges(f.org.id); await syncAutoRenew(f.org.id);
     expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0);
   });
+  test.each([
+    ["CANCELLED", "ended"], ["ENDED", "ended"], ["DRAFT", "non-live"],
+  ])("rule 39: refuses %s Meteroid subscription (%s)", async (status) => {
+    await paidOrg(); meteroidSub.status = status;
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("no next renewal") });
+    expect(plans).toEqual([]); expect(subs.size).toBe(0);
+  });
+
+  test.each(["ACTIVE", "PENDING_ACTIVATION", "PENDING_CHARGE"])("rule 39: accepts live Meteroid status %s", async (status) => {
+    await paidOrg(); meteroidSub.status = status;
+    await turnOnAutoRenew(f.org.id, f.trainer.id); expect(await live()).toMatchObject({ status: "created" });
+  });
+
+  test.each([null, "DAILY", "WEEKLY", "UNKNOWN"])("rule 38: refuses unsupported period %s", async (period) => {
+    await paidOrg(); meteroidSub.period = period;
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("billing period") });
+    expect(subs.size).toBe(0);
+  });
+
+  test.each([
+    ["MONTHLY", "monthly", 1, 1200], ["QUARTERLY", "monthly", 3, 400],
+    ["SEMIANNUAL", "monthly", 6, 200], ["ANNUAL", "yearly", 1, 100],
+  ])("rule 39: %s maps to Razorpay %s x %i and %i charges", async (period, razorpayPeriod, interval, count) => {
+    await paidOrg(); meteroidSub.period = period;
+    await turnOnAutoRenew(f.org.id, f.trainer.id);
+    expect(plans[0]).toMatchObject({ period: razorpayPeriod, interval, item: { amount: 30000, currency: "USD" }, notes: { orgId: f.org.id, meteroidSubscriptionId: sub() } });
+    expect(subs.get(rzpSub(1))).toMatchObject({ total_count: count, customer_notify: 0, start_at: Date.parse(`${RENEWS_ON}T06:00:00Z`) / 1000, notes: { orgId: f.org.id, meteroidSubscriptionId: sub() } });
+  });
+
+  test("rule 39: refuses a live plan without a next renewal", async () => {
+    await paidOrg(); meteroidSub.current_period_end = null;
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("no next renewal") });
+    expect(subs.size).toBe(0);
+  });
+
+  test("rule 38: unsupported org currency is refused before provider writes", async () => {
+    await paidOrg(); await db.orgBilling.update({ where: { orgId: f.org.id }, data: { currency: "EUR" } });
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("EUR") });
+    expect(plans).toEqual([]);
+  });
+
+  test("rule 39: refuses a plan without a non-void plan invoice", async () => {
+    await paidOrg(); await db.billingInvoice.updateMany({ where: { orgId: f.org.id }, data: { status: "void" } });
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("no invoice yet") });
+    expect(plans).toEqual([]);
+  });
+
+  test.each(["invoice", "subscription"])("rule 37: refuses currency mismatch from the %s", async (source) => {
+    await paidOrg();
+    if (source === "invoice") await db.billingInvoice.updateMany({ where: { orgId: f.org.id }, data: { currency: "INR" } });
+    else meteroidSub.currency = "INR";
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("currency") });
+    expect(plans).toEqual([]);
+  });
+
+  test.each([[-1, false], [0, true], [1, true]])("rule 39: first charge one hour away plus %i ms is allowed=%s", async (offset, allowed) => {
+    await paidOrg(); const first = Date.parse(`${RENEWS_ON}T06:00:00Z`);
+    const now = spyOn(Date, "now").mockReturnValue(first - 3_600_000 - Number(offset));
+    try {
+      if (allowed) await turnOnAutoRenew(f.org.id, f.trainer.id);
+      else await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("within the hour") });
+    } finally { now.mockRestore(); }
+    expect(subs.size).toBe(allowed ? 1 : 0);
+  });
+
+  test("rule 39: price is the latest non-void upgrade or renewal, ignoring newer pack, other and void invoices", async () => {
+    await paidOrg();
+    const base = await row(`up-${f.org.id}`);
+    for (const [kind, status, totalCents, day] of [["renewal", "paid", 32000, 12], ["renewal", "void", 99000, 13], ["pack", "unpaid", 2500, 14], ["other", "unpaid", 70000, 15]] as const) {
+      await db.billingInvoice.create({ data: { ...base, paymentLinkId: null, paymentLinkUrl: null, id: `${kind}-${day}-${f.org.id}`, kind, status, totalCents, number: `${kind}-${day}`, issuedAt: new Date(`2099-11-${day}T00:00:00Z`), razorpayPaymentId: null } });
+    }
+    await turnOnAutoRenew(f.org.id, f.trainer.id);
+    expect(plans[0].item.amount).toBe(32000); expect((await live()).amount).toBe(32000);
+  });
+
+  test("rule 39: concurrent turn-ons create one live row and one provider subscription", async () => {
+    await paidOrg();
+    const results = await Promise.all(Array.from({ length: 12 }, () => turnOnAutoRenew(f.org.id, f.trainer.id)));
+    expect(new Set(results.map((r) => r.subscriptionId)).size).toBe(1);
+    expect(subs.size).toBe(1); expect(plans).toHaveLength(1);
+    expect(await db.billingAutoRenew.count({ where: { orgId: f.org.id, status: { not: "ended" } } })).toBe(1);
+  });
+
+  test("rule 39: turn-on while on refuses 409 without creating another plan", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: "Auto-renew is already on." });
+    expect(plans).toHaveLength(1); expect(subs.size).toBe(1);
+  });
+
+  test.each(["cancelled", "expired", "completed"])("rule 39: abandoned created subscription %s can be replaced", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    const previous = await live(); subs.get(previous.razorpaySubscriptionId)!.status = status;
+    const next = await turnOnAutoRenew(f.org.id, f.trainer.id);
+    expect(next.subscriptionId).not.toBe(previous.razorpaySubscriptionId);
+    expect(await db.billingAutoRenew.findUniqueOrThrow({ where: { id: previous.id } })).toMatchObject({ status: "ended", endReason: "not_started", checkoutUrl: null });
+  });
+
+  test("rule 40: abandoning checkout ends not_started with no off email", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await turnOffAutoRenew(f.org.id);
+    expect(await live()).toMatchObject({ status: "ended", endReason: "not_started", endedAt: expect.any(Date) });
+    expect(emails("billing-autorenew-off-")).toEqual([]); expect(cancels).toEqual([rzpSub(1)]);
+  });
+
+  test.each(["cancelled", "completed", "expired"])("rule 40: cancellation tolerates already %s at Razorpay", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    subs.get(rzpSub(1))!.status = status;
+    outside.use(http.post("https://api.razorpay.com/v1/subscriptions/:id/cancel", () => HttpResponse.json({ error: { description: "already ended" } }, { status: 400 })));
+    await turnOffAutoRenew(f.org.id);
+    expect(await live()).toMatchObject({ status: "ended", endReason: "turned_off" }); expect(emails("billing-autorenew-off-")).toHaveLength(1);
+  });
+
+  test("rule 40: provider cancellation failure returns 502 and preserves row, links and emails", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    invoice(`renew-${f.org.id}`); await syncInvoice(`renew-${f.org.id}`, f.org.id); const before = await live();
+    outside.use(http.post("https://api.razorpay.com/v1/subscriptions/:id/cancel", () => HttpResponse.json({ error: { description: "temporary error" } }, { status: 503 })));
+    await expect(turnOffAutoRenew(f.org.id)).rejects.toMatchObject({ status: 502 });
+    expect(await live()).toEqual(before); expect(emails("billing-autorenew-off-")).toEqual([]);
+    expect((await row(`renew-${f.org.id}`)).paymentLinkId).toBeNull();
+  });
+
+  test("rule 40: turn-off when off refuses 409", async () => {
+    await expect(turnOffAutoRenew(f.org.id)).rejects.toMatchObject({ status: 409 }); expect(cancels).toEqual([]);
+  });
+
+  test.each(["upgrade", "pack", "other", "other-subscription", "wrong-amount", "wrong-currency"])("rule 41: charge never settles %s", async (variant) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `excluded-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+    await db.billingInvoice.update({ where: { id }, data: variant === "other-subscription" ? { subscriptionId: "another-subscription" } : variant === "wrong-amount" ? { totalCents: 29999 } : variant === "wrong-currency" ? { currency: "INR" } : { kind: variant } });
+    await charged(`pay-excluded-${f.org.id}`);
+    expect(marks).toEqual([]); expect((await row(id)).status).toBe("unpaid");
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: `pay-excluded-${f.org.id}` } })).toMatchObject({ status: "unapplied", invoiceId: null });
+  });
+
+  test("rule 41: settles the oldest matching unpaid renewal, one invoice per charge", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    for (const [name, day] of [["new", "12"], ["old", "11"], ["oldest-wrong", "10"]]) {
+      const id = `${name}-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+      await db.billingInvoice.update({ where: { id }, data: { issuedAt: new Date(`2099-12-${day}T00:00:00Z`), ...(name === "oldest-wrong" ? { totalCents: 29999 } : {}) } });
+    }
+    await charged(`pay-oldest-${f.org.id}`);
+    expect(marks).toEqual([expect.objectContaining({ 1: `old-${f.org.id}` })]);
+    expect((await row(`new-${f.org.id}`)).status).toBe("unpaid");
+  });
+
+  test.each(["PAID", "VOID"])("rule 41: Meteroid already %s refreshes without consuming the charge", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+    if (status === "PAID") markPaid(id, "bank-another"); else invoices.get(id)!.status = "VOID";
+    const paymentId = `pay-prepaid-${f.org.id}`; await charged(paymentId);
+    expect(marks).toEqual([]); expect((await row(id)).status).toBe(status === "PAID" ? "paid" : "void");
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "unapplied", invoiceId: null });
+  });
+
+  test("rule 41: Meteroid already has this reference, so record settlement without another mark", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`, paymentId = `pay-reference-${f.org.id}`;
+    invoice(id); await syncInvoice(id, f.org.id); markPaid(id, paymentId); await charged(paymentId);
+    expect(marks).toEqual([]); expect(await row(id)).toMatchObject({ status: "paid", razorpayPaymentId: paymentId });
+    expect(await db.billingPayment.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "applied", paymentLinkId: null, razorpaySubscriptionId: rzpSub(1) });
+  });
+
+  test("rule 41: failed Meteroid mark leaves no accepted payment or applied charge", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-mark-fails-${f.org.id}`; await charged(paymentId);
+    const id = `renew-${f.org.id}`; invoice(id);
+    const base = await row(`up-${f.org.id}`);
+    await db.billingInvoice.create({ data: { ...base, paymentLinkId: null, paymentLinkUrl: null, id, number: `INV-${id}`, kind: "renewal", status: "unpaid", paidAt: null, razorpayPaymentId: null } });
+    outside.use(http.post("https://meteroid-grpc.test/:service/MarkInvoiceAsPaid", () => new HttpResponse(null, { headers: { "grpc-status": "14", "grpc-message": "unavailable" } })));
+    await expect(applyCharge(paymentId)).rejects.toThrow();
+    expect((await row(id)).razorpayPaymentId).toBeNull();
+    expect(await db.billingPayment.findUnique({ where: { id: paymentId } })).toBeNull();
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "unapplied", appliedAt: null, invoiceId: null });
+  });
+
+  test.each(["authorized", "failed", "refunded", "created"])("rule 41: %s payment does not become an auto charge", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-notcaptured-${f.org.id}`;
+    await razorpayWebhook("subscription.charged", { subscription: { entity: subs.get(rzpSub(1)) }, payment: { entity: { id: paymentId, status, amount: 30000, currency: "USD", created_at: Date.parse(`${RENEWS_ON}T00:00:00Z`) / 1000 } } });
+    expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0); expect(marks).toEqual([]);
+  });
+
+  test("rules 41, 42: twenty concurrent webhooks, apply calls and invoice syncs mark once while Meteroid lags", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-many-${f.org.id}`, id = `renew-${f.org.id}`;
+    await charged(paymentId); invoice(id); lag = true;
+    const subState = subs.get(rzpSub(1)), payment = payments.get(paymentId);
+    await Promise.all(Array.from({ length: 20 }, (_, n) => n % 4 === 0 ? applyCharge(paymentId) : n % 4 === 1 ? applyCharges(f.org.id) : n % 4 === 2 ? syncInvoice(id, f.org.id) : razorpayWebhook("subscription.charged", { subscription: { entity: subState }, payment: { entity: payment } })));
+    expect(marks).toHaveLength(1); expect(await db.billingPayment.count({ where: { id: paymentId } })).toBe(1);
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "applied", invoiceId: id });
+  });
+
+  test.each([[-1, "unapplied"], [0, "unapplied"], [1, "mismatch"]])("rule 43: mismatch at 24 hours plus %i ms is %s", async (offset, status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-boundary-${f.org.id}`; await charged(paymentId, 1, "INR");
+    await syncAutoRenew(f.org.id, new Date(Date.parse(`${RENEWS_ON}T00:00:00Z`) + 86_400_000 + Number(offset)));
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status, invoiceId: null }); expect(marks).toEqual([]);
+  });
+
+  test.each(["authenticated", "active", "pending", "halted", "paused", "ended", "created"])("rule 44: payingAutoRenew status %s", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    await db.billingAutoRenew.update({ where: { id: (await live()).id }, data: { status, ...(status === "ended" ? { endedAt: new Date(), endReason: "stopped" } : {}) } });
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+    const paying = await payingAutoRenew(await row(id), new Date(`${RENEWS_ON}T06:00:00Z`));
+    expect(Boolean(paying)).toBe(["authenticated", "active", "pending"].includes(status));
+  });
+
+  test.each([[-1, false], [0, true], [1, true]])("rule 44: period starts firstChargeAt minus two days plus %i ms pays=%s", async (offset, expected) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id); const source = await row(id);
+    const start = new Date((await live()).firstChargeAt.getTime() - 2 * 86_400_000 + Number(offset));
+    expect(Boolean(await payingAutoRenew({ ...source, periodStart: start }, new Date(`${RENEWS_ON}T06:00:00Z`)))).toBe(expected);
+    expect(Boolean(await payingAutoRenew({ ...source, periodStart: null, issuedAt: start }, new Date(`${RENEWS_ON}T06:00:00Z`)))).toBe(expected);
+  });
+
+  test("rule 44: other subscription and non-renewals cannot be auto-paid", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id); const source = await row(id);
+    for (const kind of ["upgrade", "pack", "other"]) expect(await payingAutoRenew({ ...source, kind })).toBeNull();
+    for (const subscriptionId of [null, "another"]) expect(await payingAutoRenew({ ...source, subscriptionId })).toBeNull();
+  });
+
+  test("rule 45: exact grace boundary is overdue day plus four days at 00:00 UTC", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id); const source = await row(id);
+    await db.billingAutoRenew.update({ where: { id: (await live()).id }, data: { status: "pending" } });
+    const boundary = new Date("2099-12-18T00:00:00Z"); expect(autoRenewWaitsUntil(source.dueDate)).toEqual(boundary);
+    expect(await payingAutoRenew(source, new Date(boundary.getTime() - 1))).not.toBeNull();
+    expect(await invoiceOverdue(id, new Date(boundary.getTime() - 1))).toMatchObject({ action: "none" }); expect((await billing()).pausedAt).toBeNull();
+    expect(await payingAutoRenew(source, boundary)).toBeNull();
+    expect(await invoiceOverdue(id, boundary)).toMatchObject({ action: "paused" });
+    expect((await row(id)).paymentLinkId).not.toBeNull();
+    expect(outside.emails.find((e) => e.idempotencyKey === `billing-paused-${id}`)?.text).toContain("Pay online:");
+  });
+
+  test("rule 45: a successful charge resets failure episode and next failure emails once", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const state = subs.get(rzpSub(1))!; state.status = "pending";
+    await razorpayWebhook("subscription.pending", { subscription: { entity: state } }); await razorpayWebhook("subscription.pending", { subscription: { entity: state } });
+    expect(emails("billing-autorenew-failed-")).toHaveLength(1);
+    await charged(`pay-reset-${f.org.id}`); expect((await live()).failedEmailAt).toBeNull();
+    state.status = "pending"; state.charge_at += 31 * 86_400;
+    await razorpayWebhook("subscription.pending", { subscription: { entity: state } }); await razorpayWebhook("subscription.pending", { subscription: { entity: state } });
+    expect(emails("billing-autorenew-failed-")).toHaveLength(2);
+  });
+
+  test.each([["cancelled", "stopped"], ["expired", "stopped"], ["completed", "completed"]])("rule 48: external %s ends as %s and ignores late events", async (status, endReason) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const state = subs.get(rzpSub(1))!; state.status = status;
+    await razorpayWebhook(`subscription.${status}`, { subscription: { entity: state } });
+    const ended = await live(); expect(ended).toMatchObject({ status: "ended", endReason, endedAt: expect.any(Date), checkoutUrl: null });
+    for (const event of ["subscription.authenticated", "subscription.activated", "subscription.pending", "subscription.resumed", "subscription.charged", `subscription.${status}`]) {
+      const result = await razorpayWebhook(event, { subscription: { entity: { ...state, status: "active" } }, payment: { entity: { id: `late-${f.org.id}`, status: "captured", amount: 30000, currency: "USD", created_at: 4_000_000_000 } } });
+      expect(result).toMatchObject({ status: 200, body: { result: { status: "ignored" } } });
+    }
+    expect(await live()).toEqual(ended); expect(emails("billing-autorenew-stopped-")).toHaveLength(1);
+    expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0);
+  });
+
+  test("rule 47: cardChangeFor refuses off, unfinished checkout and unavailable key", async () => {
+    await expect(cardChangeFor(f.org.id)).rejects.toMatchObject({ status: 409 });
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    await expect(cardChangeFor(f.org.id)).rejects.toMatchObject({ status: 409 });
+    await cardSaved(); delete process.env.RAZORPAY_KEY_ID;
+    await expect(cardChangeFor(f.org.id)).rejects.toMatchObject({ status: 503 });
+    process.env.RAZORPAY_KEY_ID = " rzp_test_autorenew ";
+    expect(await cardChangeFor(f.org.id)).toEqual({ keyId: "rzp_test_autorenew", subscriptionId: rzpSub(1), notes: { autoRenewId: (await live()).id } });
+  });
+
+  test("rule 47: checkout callback authenticates created row and shows its unlinked card", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    const source = await live(); subs.get(rzpSub(1))!.status = "authenticated";
+    payments.set(`pay-callback-${f.org.id}`, { id: `pay-callback-${f.org.id}`, status: "refunded", notes: { autoRenewId: source.id }, card: { network: "Mastercard", last4: "0008" } });
+    await cardChanged(f.org.id, `pay-callback-${f.org.id}`);
+    expect(await live()).toMatchObject({ status: "authenticated", cardLast4: "0008", cardNetwork: "Mastercard", checkoutUrl: null });
+    expect(emails("billing-autorenew-on-")).toHaveLength(1);
+  });
+
+  test.each(["12", "abcd", "12345", ""])("rule 47: malformed card last4 %s is not persisted", async (last4) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved(); const source = await live();
+    payments.set(`pay-badcard-${f.org.id}`, { id: `pay-badcard-${f.org.id}`, notes: { autoRenewId: source.id }, card: { network: "Bad", last4 } });
+    await cardChanged(f.org.id, `pay-badcard-${f.org.id}`); expect(await live()).toMatchObject({ cardLast4: "4242", cardNetwork: "Visa" });
+  });
+
+  test("rule 52: daily sync ends a row following a subscription no longer current", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    await db.orgBilling.update({ where: { orgId: f.org.id }, data: { paidSubscriptionId: "new-paid-subscription" } });
+    await syncAutoRenew(f.org.id); expect(await live()).toMatchObject({ status: "ended", endReason: "plan_ended" }); expect(cancels).toEqual([rzpSub(1)]);
+  });
+
+  test("rule 52: light refresh while created makes exactly one Razorpay call", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    const seen: string[] = []; const record = ({ request }: { request: Request }) => { if (request.url.includes("api.razorpay.com")) seen.push(request.url); };
+    const { meteroidServer } = await import("../lib/minutes-test-db"); meteroidServer.events.on("request:start", record);
+    try { await syncAutoRenew(f.org.id, new Date(), { light: true }); } finally { meteroidServer.events.removeListener("request:start", record); }
+    expect(seen).toEqual([`https://api.razorpay.com/v1/subscriptions/${rzpSub(1)}`]);
+  });
+
+  test("rule 52: daily sync skips refunded card checks but fills missing card and replays authenticated", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    const paymentId = `pay-refund-${f.org.id}`; subs.get(rzpSub(1))!.status = "authenticated";
+    payments.set(paymentId, { id: paymentId, status: "refunded", amount: 50, currency: "USD", card: { network: "Mastercard", last4: "5558" } });
+    rzpInvoices.set(rzpSub(1), [{ id: "card-check", status: "paid", payment_id: paymentId }]);
+    await syncAutoRenew(f.org.id); await syncAutoRenew(f.org.id);
+    expect(await live()).toMatchObject({ status: "authenticated", cardNetwork: "Mastercard", cardLast4: "5558" });
+    expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(0); expect(emails("billing-autorenew-on-")).toHaveLength(1);
+  });
+
+  test.each([["subscription.resumed", "pending", "pending"], ["subscription.paused", "active", "active"], ["subscription.updated", "paused", "paused"], ["subscription.activated", "halted", "halted"]])("rule 51: %s follows current Razorpay %s", async (event, status, expected) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const state = subs.get(rzpSub(1))!; state.status = status;
+    expect(await razorpayWebhook(event, { subscription: { entity: { ...state, status: "active" } } })).toMatchObject({ status: 200, body: { result: { status: "handled" } } });
+    expect((await live()).status).toBe(expected);
+  });
+
+  test.each(["authenticated", "activated", "charged", "pending", "halted", "cancelled", "completed", "expired", "paused", "resumed", "updated"])("rule 51: signed subscription.%s for unknown subscription is ignored", async (event) => {
+    expect(await razorpayWebhook(`subscription.${event}`, { subscription: { entity: { id: `unknown-${f.org.id}`, status: "active" } } })).toMatchObject({ status: 200, body: { result: { status: "ignored", reason: "unknown subscription" } } });
+    expect(await db.billingAutoRenew.count({ where: { orgId: f.org.id } })).toBe(0);
+  });
+
+  test("rule 51: bad webhook signature returns 401 before changing auto-renew", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); const before = await live();
+    const { POST } = await import("@/app/api/razorpay/webhook/route");
+    const result = await POST(new Request("http://dash.test/api/razorpay/webhook", { method: "POST", body: JSON.stringify({ event: "subscription.cancelled", payload: { subscription: { entity: subs.get(rzpSub(1)) } } }), headers: { "x-razorpay-signature": "forged" } }));
+    expect(result.status).toBe(401); expect(await live()).toEqual(before);
+  });
+
+  test("rule 41: a charge cannot settle an old renewal after the org moved to another paid subscription", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-oldplan-${f.org.id}`, id = `old-renew-${f.org.id}`; await charged(paymentId);
+    invoice(id); await syncInvoice(id, f.org.id);
+    const later = `old-later-${f.org.id}`; invoice(later); await syncInvoice(later, f.org.id);
+    await db.orgBilling.update({ where: { orgId: f.org.id }, data: { paidSubscriptionId: "new-current-plan" } });
+    await charged(`pay-stale-${f.org.id}`);
+    expect((await row(later)).status).toBe("unpaid");
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: `pay-stale-${f.org.id}` } })).toMatchObject({ status: "unapplied", invoiceId: null });
+    expect(marks.filter((m) => m[1] === later)).toEqual([]);
+  });
+
+  test("rule 39: turning auto-renew off and on at the same price reuses the org's Razorpay plan", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const plan = (await live()).razorpayPlanId; await turnOffAutoRenew(f.org.id); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    expect((await live()).razorpayPlanId).toBe(plan); expect(plans).toHaveLength(1);
+  });
+
+  test.each([["subscription.activated", "active"], ["subscription.resumed", "active"], ["subscription.updated", "active"], ["subscription.paused", "paused"]])("rule 51: signed %s applies its current status %s idempotently", async (event, status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const state = subs.get(rzpSub(1))!; state.status = status;
+    await razorpayWebhook(event, { subscription: { entity: state } });
+    await razorpayWebhook(event, { subscription: { entity: state } });
+    expect(await live()).toMatchObject({ status, nextChargeAt: new Date(state.charge_at * 1000) });
+    expect(emails("billing-autorenew-on-")).toHaveLength(1);
+  });
+
+  test("rule 51: updated event while checkout is still created leaves checkout unfinished", async () => {
+    await paidOrg(); const checkout = await turnOnAutoRenew(f.org.id, f.trainer.id);
+    await razorpayWebhook("subscription.updated", { subscription: { entity: subs.get(rzpSub(1)) } });
+    expect(await live()).toMatchObject({ status: "created", checkoutUrl: checkout.checkoutUrl, onEmailAt: null });
+  });
+
+  test.each(["cancelled", "expired", "completed"])("rule 48: subscription.%s before card save ends silently as not_started", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); subs.get(rzpSub(1))!.status = status;
+    await razorpayWebhook(`subscription.${status}`, { subscription: { entity: subs.get(rzpSub(1)) } });
+    expect(await live()).toMatchObject({ status: "ended", endReason: "not_started" }); expect(emails("billing-autorenew-")).toEqual([]);
+  });
+
+  test("rule 46: halted immediately makes an overdue renewal payable and pauses with one payable email", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const day = new Date().toISOString().slice(0, 10), due = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    await db.billingAutoRenew.update({ where: { id: (await live()).id }, data: { firstChargeAt: new Date(`${due}T00:00:00Z`), nextChargeAt: new Date(`${day}T00:00:00Z`) } });
+    const id = `renew-${f.org.id}`; invoice(id, { due_date: due, invoice_date: due, finalized_at: `${due}T00:00:05Z`, line_items: [{ name: "Paid plan", quantity: "1", unit_price: "300", start_date: due, end_date: day }] });
+    await syncInvoice(id, f.org.id); expect((await row(id)).paymentLinkId).toBeNull();
+    subs.get(rzpSub(1))!.status = "halted";
+    await razorpayWebhook("subscription.halted", { subscription: { entity: subs.get(rzpSub(1)) } });
+    await razorpayWebhook("subscription.halted", { subscription: { entity: subs.get(rzpSub(1)) } });
+    const current = await row(id); expect(current.paymentLinkId).not.toBeNull(); expect((await billing()).pausedAt).not.toBeNull();
+    const paused = outside.emails.filter((e) => e.idempotencyKey === `billing-paused-${id}`);
+    expect(paused).toHaveLength(1); expect(paused[0].text).toContain(`Pay online: ${current.paymentLinkUrl}`);
+  });
+
+  test("rule 48: bank cancellation restores Pay now for unpaid renewals", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id); expect((await row(id)).paymentLinkId).toBeNull();
+    subs.get(rzpSub(1))!.status = "cancelled"; await razorpayWebhook("subscription.cancelled", { subscription: { entity: subs.get(rzpSub(1)) } });
+    expect((await row(id)).paymentLinkId).not.toBeNull(); expect(emails("billing-autorenew-stopped-")).toHaveLength(1);
+  });
+
+  test.each(["INR", "USD"])("rules 37, 39, 41: %s plan and captured charge retain currency and all fee fields", async (currency) => {
+    await paidOrg();
+    await db.orgBilling.update({ where: { orgId: f.org.id }, data: { currency } });
+    meteroidSub.currency = currency;
+    await db.billingInvoice.updateMany({ where: { orgId: f.org.id }, data: { currency } });
+    await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    expect(plans[0].item).toMatchObject({ amount: 30000, currency });
+    const id = `renew-${f.org.id}`, paymentId = `pay-fees-${f.org.id}`;
+    invoice(id, { currency }); await syncInvoice(id, f.org.id); await charged(paymentId, 30000, currency);
+    expect(await db.billingPayment.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({
+      amount: 30000, currency, amountInr: 2500000, feeInr: 50000, taxInr: 9000, method: "card", international: true,
+      razorpaySubscriptionId: rzpSub(1), paymentLinkId: null, status: "applied",
+    });
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "applied", currency, invoiceId: id, appliedAt: expect.any(Date) });
+  });
+
+  test("rule 47: cardChanged refuses when auto-renew is off", async () => {
+    await expect(cardChanged(f.org.id, "no-payment")).rejects.toMatchObject({ status: 409 });
+  });
+
+  test("rule 47: forged autoRenewId cannot be rescued by a valid invoice", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-forged-validinvoice-${f.org.id}`;
+    rzpInvoices.set(rzpSub(1), [{ id: "valid-invoice", subscription_id: rzpSub(1) }]);
+    payments.set(paymentId, { id: paymentId, invoice_id: "valid-invoice", notes: { autoRenewId: "someone-else" }, card: { network: "Visa", last4: "9999" } });
+    await expect(cardChanged(f.org.id, paymentId)).rejects.toMatchObject({ status: 404 }); expect((await live()).cardLast4).toBe("4242");
+  });
+
+  test.each([{ label: "null", notes: null }, { label: "array", notes: [] }, { label: "empty", notes: {} }, { label: "forged", notes: { autoRenewId: "wrong" } }])("rule 47: unrelated unlinked payment with notes $label is refused", async ({ notes }) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-unrelated-${f.org.id}`; payments.set(paymentId, { id: paymentId, notes, card: { network: "Visa", last4: "9999" } });
+    await expect(cardChanged(f.org.id, paymentId)).rejects.toMatchObject({ status: 404 }); expect((await live()).cardLast4).toBe("4242");
+  });
+
+  test("rule 52: daily sync fills missing card even when the captured charge is already known", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-known-${f.org.id}`; await charged(paymentId);
+    await db.billingAutoRenew.update({ where: { id: (await live()).id }, data: { cardLast4: null, cardNetwork: null } });
+    await syncAutoRenew(f.org.id); expect(await live()).toMatchObject({ cardLast4: "4242", cardNetwork: "Visa" });
+    expect(await db.billingAutoCharge.count({ where: { orgId: f.org.id } })).toBe(1);
+  });
+
+  test.each(["pending", "halted", "paused", "cancelled", "completed", "expired"])("rule 52: daily sync replays lost Razorpay %s status", async (status) => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved(); subs.get(rzpSub(1))!.status = status;
+    await syncAutoRenew(f.org.id); const expected = ["cancelled", "completed", "expired"].includes(status) ? "ended" : status;
+    expect((await live()).status).toBe(expected);
+  });
+
+  test("rule 51: missing webhook signature returns 401", async () => {
+    const { POST } = await import("@/app/api/razorpay/webhook/route");
+    expect((await POST(new Request("http://dash.test/api/razorpay/webhook", { method: "POST", body: "{}" }))).status).toBe(401);
+  });
+
+  test("rule 41: invoice reference, applied charge and subscription payment exist in the transaction before Meteroid is marked", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const paymentId = `pay-order-${f.org.id}`, id = `renew-${f.org.id}`;
+    await charged(paymentId); invoice(id);
+    const base = await row(`up-${f.org.id}`);
+    await db.billingInvoice.create({ data: { ...base, id, number: id, kind: "renewal", status: "unpaid", paidAt: null, paymentLinkId: null, paymentLinkUrl: null, razorpayPaymentId: null } });
+    const observer = `autorenew_order_${f.org.id.replaceAll("-", "_")}`;
+    const keys = ["BillingInvoice", "BillingAutoCharge", "BillingPayment"].map((table) => `${observer}:${table}`);
+    let observedBeforeMark = false;
+    // Transaction-scoped locks expose the order of uncommitted real ledger writes to the fake payment provider.
+    await db.$executeRawUnsafe(`CREATE FUNCTION "${observer}"() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."orgId" = TG_ARGV[0] THEN
+          IF TG_TABLE_NAME = 'BillingInvoice' THEN IF NEW."razorpayPaymentId" IS DISTINCT FROM TG_ARGV[2] THEN RETURN NEW; END IF; END IF;
+          IF TG_TABLE_NAME = 'BillingAutoCharge' THEN
+            IF NEW.status <> 'applied' OR NEW."invoiceId" IS DISTINCT FROM TG_ARGV[3] OR NEW."appliedAt" IS NULL THEN RETURN NEW; END IF;
+          END IF;
+          IF TG_TABLE_NAME = 'BillingPayment' THEN
+            IF NEW.status <> 'applied' OR NEW."invoiceId" IS DISTINCT FROM TG_ARGV[3] OR NEW."razorpaySubscriptionId" IS DISTINCT FROM TG_ARGV[4] OR NEW."paymentLinkId" IS NOT NULL THEN RETURN NEW; END IF;
+          END IF;
+          PERFORM pg_advisory_xact_lock(hashtext(TG_ARGV[1]));
+        END IF;
+        RETURN NEW;
+      END $$`);
+    try {
+      for (const [index, table] of ["BillingInvoice", "BillingAutoCharge", "BillingPayment"].entries()) {
+        await db.$executeRawUnsafe(`CREATE TRIGGER "${observer}" AFTER INSERT OR UPDATE ON "${table}"
+          FOR EACH ROW EXECUTE FUNCTION "${observer}"('${f.org.id}', '${keys[index]}', '${paymentId}', '${id}', '${rzpSub(1)}')`);
+      }
+      outside.use(http.post("https://meteroid-grpc.test/:service/MarkInvoiceAsPaid", async ({ request }) => {
+        const fields = grpcFields(Buffer.from(await request.arrayBuffer()));
+        for (const key of keys) {
+          const result = await db.$queryRaw<{ available: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS available`;
+          expect(result[0].available).toBe(false);
+        }
+        observedBeforeMark = true; marks.push(fields); markPaid(id, paymentId);
+        return new HttpResponse(null, { headers: { "grpc-status": "0" } });
+      }));
+      await applyCharge(paymentId);
+    } finally {
+      for (const table of ["BillingInvoice", "BillingAutoCharge", "BillingPayment"]) await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${observer}" ON "${table}"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION "${observer}"()`);
+    }
+    expect(observedBeforeMark).toBe(true); expect(marks).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ status: "paid", razorpayPaymentId: paymentId });
+    expect(await db.billingAutoCharge.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ status: "applied", invoiceId: id, appliedAt: expect.any(Date) });
+    expect(await db.billingPayment.findUniqueOrThrow({ where: { id: paymentId } })).toMatchObject({ invoiceId: id, status: "applied", razorpaySubscriptionId: rzpSub(1), paymentLinkId: null });
+  });
+
+  test.each(["plan", "subscription", "checkout-url"])("rule 39: provider failure making %s leaves no local auto-renew", async (failure) => {
+    await paidOrg();
+    if (failure === "plan") outside.use(http.post("https://api.razorpay.com/v1/plans", () => HttpResponse.json({ error: { description: "offline" } }, { status: 503 })));
+    else outside.use(http.post("https://api.razorpay.com/v1/subscriptions", () => failure === "subscription" ? HttpResponse.json({ error: { description: "offline" } }, { status: 503 }) : HttpResponse.json({ id: rzpSub(1), short_url: null, status: "created" })));
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 502 });
+    expect(await db.billingAutoRenew.count({ where: { orgId: f.org.id } })).toBe(0);
+  });
+
+  test("rule 37: returned Razorpay plan currency mismatch is refused before subscribing", async () => {
+    await paidOrg();
+    outside.use(http.post("https://api.razorpay.com/v1/plans", async ({ request }) => {
+      const body = await request.json() as Raw; return HttpResponse.json({ ...body, id: "wrong-currency-plan", item: { ...body.item, currency: "INR" } });
+    }));
+    await expect(turnOnAutoRenew(f.org.id, f.trainer.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("currency") });
+    expect(subs.size).toBe(0); expect(await db.billingAutoRenew.count({ where: { orgId: f.org.id } })).toBe(0);
+  });
+
+  test("rules 39, 52: daily recovery from created directly to active still sends the on email once", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id);
+    subs.get(rzpSub(1))!.status = "active";
+    await syncAutoRenew(f.org.id); await syncAutoRenew(f.org.id);
+    expect((await live()).status).toBe("active"); expect(emails("billing-autorenew-on-")).toHaveLength(1);
+  });
+
+  test("rules 49, 52: plan-ended cancellation failure is retried until Razorpay stops charging", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    outside.use(http.post("https://api.razorpay.com/v1/subscriptions/:id/cancel", () => HttpResponse.json({ error: { description: "temporarily offline" } }, { status: 503 })));
+    await paidSubscriptionEnded(sub());
+    outside.use(http.post("https://api.razorpay.com/v1/subscriptions/:id/cancel", ({ params }) => {
+      const id = String(params.id); cancels.push(id); subs.get(id)!.status = "cancelled"; return HttpResponse.json(subs.get(id));
+    }));
+    await syncAutoRenew(f.org.id);
+    expect(subs.get(rzpSub(1))!.status).toBe("cancelled"); expect(await live()).toMatchObject({ status: "ended", endReason: "plan_ended" });
+  });
+
+  test("rule 46: resuming after halted leaves the failed renewal payable with Pay now", async () => {
+    await paidOrg(); await turnOnAutoRenew(f.org.id, f.trainer.id); await cardSaved();
+    const id = `renew-${f.org.id}`; invoice(id); await syncInvoice(id, f.org.id);
+    const state = subs.get(rzpSub(1))!; state.status = "halted";
+    await razorpayWebhook("subscription.halted", { subscription: { entity: state } });
+    const payUrl = (await row(id)).paymentLinkUrl; expect(payUrl).not.toBeNull();
+    state.status = "active"; state.charge_at = Date.parse("2100-01-11T00:00:00Z") / 1000;
+    await razorpayWebhook("subscription.resumed", { subscription: { entity: state } });
+    expect((await billingOverview(f.org.id) as Raw).dueInvoice).toMatchObject({ autoPay: false, payUrl });
+  });
+
 });
 

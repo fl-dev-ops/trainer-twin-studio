@@ -148,6 +148,15 @@ export async function buyPacks(orgId: string, packs: number, requestId: string) 
     if (billing.plan !== "paid") throw new BillingError("Minute packs are available on the Paid plan. Upgrade first.", 409);
     if (billing.pausedAt) throw new BillingError("Your plan is paused: pay the overdue invoice first.", 409);
     if (!isBillingCurrency(billing.currency)) throw new BillingError(`Minute packs aren't sold in ${billing.currency} yet. Contact TrainerTwin.`, 409);
+    // Rule 37: the org's plan must bill in its currency too (staff set it up wrong otherwise).
+    const plan = await tx.billingInvoice.findFirst({
+      where: { orgId, subscriptionId: billing.paidSubscriptionId, kind: { in: ["upgrade", "renewal"] }, status: { not: "void" } },
+      orderBy: { issuedAt: "desc" }, select: { currency: true },
+    });
+    if (plan && plan.currency !== billing.currency) {
+      console.error(`[billing] ${orgId}: plan bills in ${plan.currency}, the org in ${billing.currency}: packs refused, staff to fix`);
+      throw new BillingError("Your plan's currency doesn't match your billing currency. Contact TrainerTwin.", 409);
+    }
     const price = packPrice(packs, taxFor(details).lines, billing.currency);
     const { invoiceId } = await viaMeteroid("creating the pack invoice", () => createPackInvoice({
       customerId: billing.meteroidCustomerId, credits: price.credits, unitPrice: price.unitPrice, expiresAt: packExpiry(), key: `pack-${orgId}-${requestId}`,

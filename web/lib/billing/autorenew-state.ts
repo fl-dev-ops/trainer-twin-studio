@@ -25,8 +25,11 @@ export const autoRenewWaitsUntil = (dueDate: Date) =>
  * charge, the invoice's period starts on or after its first charge (Razorpay charges at 00:00 India time, the UTC
  * day before; a renewal from before auto-renew was turned on is paid as before), and it isn't past the grace.
  */
-export async function payingAutoRenew(invoice: Pick<BillingInvoice, "orgId" | "kind" | "subscriptionId" | "periodStart" | "issuedAt" | "dueDate">, now = new Date()) {
+export async function payingAutoRenew(invoice: Pick<BillingInvoice, "orgId" | "kind" | "subscriptionId" | "periodStart" | "issuedAt" | "dueDate"> & { paymentLinkId?: string | null }, now = new Date()) {
   if (invoice.kind !== "renewal" || !invoice.subscriptionId) return null;
+  // Handed back to Pay now (auto-renew halted, stopped or turned off; rule 46): it stays payable even if auto-renew
+  // charges again later (no link is ever made while auto-renew can pay it, rule 44).
+  if (invoice.paymentLinkId) return null;
   if (now >= autoRenewWaitsUntil(invoice.dueDate)) return null;
   const row = await db.billingAutoRenew.findFirst({
     where: { orgId: invoice.orgId, meteroidSubscriptionId: invoice.subscriptionId, status: { in: PAYING_STATUSES } },

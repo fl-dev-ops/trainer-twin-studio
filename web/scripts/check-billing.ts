@@ -70,7 +70,7 @@ export const BILLING_CHECKS = [
   {
     rule: "every applied auto-renew charge settled one paid invoice, as its Razorpay payment (rule 41)",
     sql: `select count(*)::int as n from "BillingAutoCharge" c left join "BillingInvoice" i on i.id = c."invoiceId"
-            where c.status = 'applied' and (i.id is null or i."razorpayPaymentId" <> c.id
+            where c.status = 'applied' and (i.id is null or i."razorpayPaymentId" is distinct from c.id
               or (i.status <> 'paid' and c."appliedAt" < (now() at time zone 'utc') - interval '1 hour'))`,
   },
   {

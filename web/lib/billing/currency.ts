@@ -15,6 +15,7 @@ export const PACK_PRICES: Record<string, number> = { USD: 2_500, INR: 250_000 };
 export const BILLING_CURRENCIES = Object.keys(PACK_PRICES);
 
 /** The currency a billing address bills in. */
-export const currencyFor = (country: string | null | undefined) => (country && REGION_CURRENCY[country]) || DEFAULT_CURRENCY;
+export const currencyFor = (country: string | null | undefined) =>
+  (country && Object.hasOwn(REGION_CURRENCY, country) ? REGION_CURRENCY[country] : null) ?? DEFAULT_CURRENCY;
 
-export const isBillingCurrency = (currency: string) => BILLING_CURRENCIES.includes(currency);
+export const isBillingCurrency = (currency: string) => Object.hasOwn(PACK_PRICES, currency);

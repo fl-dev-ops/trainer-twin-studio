@@ -112,9 +112,19 @@ export async function turnOnAutoRenew(orgId: string, userId: string) {
     if (firstChargeAt.getTime() < Date.now() + 60 * 60_000) throw new BillingError("Your plan renews within the hour. Turn on auto-renew after today's renewal.", 409);
 
     const notes = { orgId, meteroidSubscriptionId: sub.id };
-    const plan = await viaRazorpay("making the plan", () => createPlan({
+    // One Razorpay plan per org and price (rule 39): turning on again reuses the last one for the same plan and price.
+    const earlier = await tx.billingAutoRenew.findFirst({
+      where: { orgId, meteroidSubscriptionId: sub.id, amount: last.totalCents, currency: last.currency },
+      orderBy: { createdAt: "desc" }, select: { razorpayPlanId: true },
+    });
+    const plan = earlier ? { id: earlier.razorpayPlanId, item: { currency: last.currency } } : await viaRazorpay("making the plan", () => createPlan({
       ...cycle, amount: last.totalCents, currency: last.currency, name: `TrainerTwin ${sub.planName}`.slice(0, 100), notes,
     }));
+    // 9: Razorpay bills in what it says, not what we asked.
+    if (plan.item?.currency && plan.item.currency !== last.currency) {
+      console.error(`[autorenew] ${orgId}: Razorpay plan ${plan.id} bills in ${plan.item.currency}, not ${last.currency}`);
+      throw new BillingError("Our payment provider set up auto-renew in the wrong currency. Nothing was charged; contact TrainerTwin.", 409);
+    }
     const subscription = await viaRazorpay("starting auto-renew", () => createSubscription({ planId: plan.id, totalCount: cycle.count, startAt: seconds(firstChargeAt), notes }));
     if (!subscription.short_url) throw new BillingError("Our payment provider gave no page to save the card. Please try again.", 502);
     const row = await tx.billingAutoRenew.create({
@@ -216,6 +226,12 @@ export async function autoRenewEvent(event: string, subscription: Pick<RazorpayS
   const row = await db.billingAutoRenew.findUnique({ where: { razorpaySubscriptionId: subscription.id } });
   if (!row) return { status: "ignored" as const, reason: "unknown subscription" };
   if (row.status === "ended") return { status: "ignored" as const, reason: "auto-renew already ended" };
+  // The card was saved but its "authenticated" event never came (lost webhook, or seen first by the daily check):
+  // it's handled first, so the "on" email still goes once (rule 39).
+  if (row.status === "created" && event !== "subscription.authenticated" && ["authenticated", "active", "pending", "halted", "paused"].includes(subscription.status)) {
+    await autoRenewEvent("subscription.authenticated", subscription, null);
+    return autoRenewEvent(event, subscription, payment);
+  }
   // Webhooks can arrive out of order (activated and pending in the same second): a status event follows Razorpay's
   // status now, not the order it arrived in. Charges, card saves and endings are handled as they come.
   if (STATUS_EVENTS.has(event)) {
@@ -329,6 +345,10 @@ export async function applyCharge(chargeId: string) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`autocharge:${charge.orgId}`}))`;
     const current = await tx.billingAutoCharge.findUniqueOrThrow({ where: { id: chargeId } });
     if (current.status !== "unapplied") return { status: current.status, invoiceId: current.invoiceId };
+    // Rule 41: only renewals of the org's current Paid subscription (a charge from an auto-renew following an old plan
+    // pays nothing: it ages into a mismatch to refund).
+    const { paidSubscriptionId } = await tx.orgBilling.findUniqueOrThrow({ where: { orgId: charge.orgId }, select: { paidSubscriptionId: true } });
+    if (paidSubscriptionId !== charge.autoRenew.meteroidSubscriptionId) return { status: "waiting" as const, invoiceId: null };
     const invoice = await tx.billingInvoice.findFirst({
       where: {
         orgId: charge.orgId, kind: "renewal", status: "unpaid", subscriptionId: charge.autoRenew.meteroidSubscriptionId,
@@ -376,13 +396,19 @@ async function ageUnapplied(orgId: string, now: Date) {
 // ---------------------------------------------------------------------------------------------------------------
 // Keeping in step (rules 49, 52)
 
-/** Rule 49: the org's Paid subscription ended: its auto-renew ends too (Razorpay stops charging). */
+/**
+ * Rule 49: the org's Paid subscription ended: its auto-renew ends too, once Razorpay has stopped charging. If Razorpay
+ * can't be reached it stays live, and the daily check tries again (it would otherwise keep charging a card no one sees).
+ */
 export async function endAutoRenewForPlan(orgId: string) {
   const live = await liveOf(orgId);
   if (!live) return false;
-  await cancelSubscription(live.razorpaySubscriptionId).catch((error: unknown) => {
-    console.error(`[autorenew] ${orgId}: cancelling after the plan ended:`, error instanceof Error ? error.message : error);
-  });
+  try {
+    await stopInRazorpay(live);
+  } catch (error) {
+    console.error(`[autorenew] ${orgId}: cancelling after the plan ended (retried by the daily check):`, error instanceof Error ? error.message : error);
+    return false;
+  }
   await db.billingAutoRenew.update({ where: { id: live.id }, data: { status: "ended", endedAt: new Date(), endReason: "plan_ended", checkoutUrl: null } });
   return true;
 }
