@@ -4,7 +4,8 @@
  * the plan's latest invoice total unless --amount (smallest unit, tax included) is given. Report only without --apply.
  *   bun scripts/billing-autorenew-reprice.ts --org olga [--amount 35000] [--apply] [--production]
  * Until the change takes effect, a charge at the old price matches no invoice (a mismatch to refund, rule 43) and that
- * renewal is paid with Pay now.
+ * renewal is paid with Pay now. Before auto-renew's first charge Razorpay allows no change: the customer turns it off and
+ * on again instead.
  */
 import { db } from "@/lib/db";
 import { getSubscription } from "@/lib/billing/meteroid";
@@ -36,6 +37,13 @@ if (amount === live.amount) {
   const sub = await getSubscription(live.meteroidSubscriptionId);
   const cycle = { MONTHLY: ["monthly", 1], QUARTERLY: ["monthly", 3], SEMIANNUAL: ["monthly", 6], ANNUAL: ["yearly", 1] }[sub.period ?? ""] as ["monthly" | "yearly", number] | undefined;
   if (!cycle) throw new Error(`unsupported period ${sub.period}`);
+  // Razorpay refuses a plan change before the first charge ("cycle start is in future", seen 7 Dec 2026).
+  if (live.status === "created" || live.status === "authenticated") {
+    console.log(`refusing: ${slug}'s auto-renew hasn't made its first charge yet, and Razorpay can't change its price until then.`);
+    console.log("Ask the customer to turn auto-renew off and on again on the Billing page (it then uses the new price).");
+    await db.$disconnect();
+    process.exit(1);
+  }
   const plan = await createPlan({ period: cycle[0], interval: cycle[1], amount, currency: live.currency, name: `TrainerTwin ${sub.planName}`.slice(0, 100), notes: { orgId: org.id, meteroidSubscriptionId: live.meteroidSubscriptionId } });
   await changeSubscriptionPlan(live.razorpaySubscriptionId, plan.id);
   await db.billingAutoRenew.update({ where: { id: live.id }, data: { razorpayPlanId: plan.id, amount } });

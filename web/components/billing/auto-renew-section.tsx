@@ -193,7 +193,7 @@ export function AutoRenewSection({ autoRenew, available, blocked }: { autoRenew:
           <div className="border-t border-(--border) p-5">
             <Alert variant="destructive">
               <AlertTitle>We couldn&apos;t charge your card</AlertTitle>
-              <AlertDescription>We&apos;ll try again each day for 3 days. Update your card to pay now. Your plan keeps working meanwhile.</AlertDescription>
+              <AlertDescription>We&apos;ll try again. If your card has changed, update it. Your plan keeps working meanwhile.</AlertDescription>
             </Alert>
           </div>
         ) : null}

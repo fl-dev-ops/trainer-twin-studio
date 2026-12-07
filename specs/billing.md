@@ -263,7 +263,8 @@ still issues every invoice; the app matches the two and sends every email.
 49. **Plan ended** (rule 18): the app cancels the org's Razorpay subscription at once.
 50. **Price change:** staff change the org's Meteroid plan. The org's Razorpay subscription moves to a new Razorpay
     plan at the end of its current cycle (staff script; Indian cards allow no other time). Until then a charge that
-    no longer matches is a `mismatch` (rule 43) and that renewal is paid with Pay now.
+    no longer matches is a `mismatch` (rule 43) and that renewal is paid with Pay now. Before its first charge Razorpay
+    allows no change at all: staff ask the customer to turn auto-renew off and on again (it then uses the new price).
 51. **Webhooks** (Razorpay's signed webhook, as rule 29): subscription authenticated, activated, charged, pending,
     halted, cancelled, completed, updated, paused, resumed. Each changes the org's auto-renew state once; repeats
     change nothing.
