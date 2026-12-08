@@ -1828,6 +1828,11 @@ function ScenarioIntro({
   // Start once the call is connected (so the recording has the intro's sound from its first word), or after a short wait.
   const [roomWaitOver, setRoomWaitOver] = useState(false);
   const canStart = room !== null || roomWaitOver;
+  // The video first loads in CORS mode so its sound can be captured. A host that doesn't allow that makes the load
+  // fail; it then reloads without CORS and plays as before, with no intro sound in the recording.
+  const [corsMode, setCorsMode] = useState(true);
+  // Capture only after a CORS load has worked: Web Audio on a non-CORS video would silence it in the page too.
+  const [corsLoaded, setCorsLoaded] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setRoomWaitOver(true), INTRO_WAIT_FOR_ROOM_MS);
@@ -1837,19 +1842,24 @@ function ScenarioIntro({
   useEffect(() => {
     const el = video.current;
     if (!el || !canStart) return;
-    el.play().catch(() => {
+    if (!corsMode) el.load(); // the crossorigin attribute changed; it takes effect only on a reload
+    // Only a blocked autoplay (NotAllowedError) means mute or tap; a failed load is onError's (the CORS fallback).
+    el.play().catch((error: unknown) => {
+      if ((error as { name?: string })?.name !== "NotAllowedError") return;
       el.muted = true;
       setMuted(true);
-      el.play().catch(() => setNeedsTap(true));
+      el.play().catch((retryError: unknown) => {
+        if ((retryError as { name?: string })?.name === "NotAllowedError") setNeedsTap(true);
+      });
     });
-  }, [latchedSrc, canStart]);
+  }, [latchedSrc, canStart, corsMode]);
 
   // The intro plays in this page only, so the call recording (LiveKit room composite) never heard it. Publish its
   // sound into the call as its own track. It is not a microphone track: the voice agent listens to the
   // microphone only, so it never takes the intro for the learner speaking.
   useEffect(() => {
     const el = video.current;
-    if (!el || !room) return;
+    if (!el || !room || !corsLoaded) return;
     let cancelled = false;
     let intro: { track: MediaStreamTrack; stop: () => void } | null = null;
     let published = false;
@@ -1869,7 +1879,7 @@ function ScenarioIntro({
       if (intro && published) void room.localParticipant.unpublishTrack(intro.track, false).catch(() => undefined);
       intro?.stop();
     };
-  }, [room]);
+  }, [room, corsLoaded]);
 
   useEffect(() => {
     if (releaseDeadline === null) return;
@@ -1898,14 +1908,20 @@ function ScenarioIntro({
       <video
         ref={video}
         src={latchedSrc}
-        // CORS mode so its sound can be captured for the recording (S3 already allows this origin: the prefetch uses fetch).
-        crossOrigin="anonymous"
+        // CORS mode so its sound can be captured for the recording (our S3 allows our domains); dropped if the load fails.
+        crossOrigin={corsMode ? "anonymous" : undefined}
         playsInline
         muted={muted}
         className="size-full object-contain"
         onEnded={onFinished}
-        onError={() => onFinished?.()}
-        onLoadedMetadata={armReleaseDeadline}
+        onError={() => {
+          if (corsMode) setCorsMode(false);
+          else onFinished?.();
+        }}
+        onLoadedMetadata={() => {
+          if (corsMode) setCorsLoaded(true);
+          armReleaseDeadline();
+        }}
       />
       {/* No overlay pills: intro videos carry their own name card and branding. */}
       {needsTap ? (
