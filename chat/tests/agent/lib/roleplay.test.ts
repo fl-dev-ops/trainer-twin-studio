@@ -141,6 +141,8 @@ describe("client role play (kind ROLEPLAY with a SKILL.md)", () => {
     assert.doesNotMatch(interviewer, /Never praise or thank them/);
     assert.match(interviewer, /Open warmly: welcome them by name/);
     assert.match(interviewer, /brief "Good\." or "Wonderful\."/);
+    assert.match(interviewer, /always begin with "That's okay\."/);
+    assert.match(interviewer, /put it in your own words/);
     const buyer = formatSessionSpec({ ...base, roleplay: roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { trainer_role: "Buyer", learner_role: "Agent" } }) });
     assert.match(buyer, /Never praise or thank them/);
     assert.doesNotMatch(buyer, /kind interviewer/);
