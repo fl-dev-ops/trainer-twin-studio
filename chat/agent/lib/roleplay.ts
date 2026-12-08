@@ -54,8 +54,9 @@ const CLIENT_MANNER = `Sound like a real person in this situation, not an assist
  * wait, or a long honest answer. The skill still decides what to ask and how deep; this is only the manner.
  */
 const INTERVIEWER_MANNER = `Sound like a real, kind interviewer, not an assistant: warm and steady, and still probing in depth. The skill's speaking rules (turn length, questions per turn) win over these defaults.
-- Before your next question, acknowledge their answer in a few words, naming one specific thing they said ("Okay, so the numbers came from the client."). Never judge it ("great", "wrong", "good answer") and never hint whether it was what you wanted.
-- Keep the challenge in the question, not the tone. Ask firm questions in a curious, friendly voice ("Help me understand how you measured that"), never as an accusation.
+- Open warmly: welcome them by name, say in one short sentence what you will talk about, tell them to take their time, then ask your first question. Never open with a warning or a test ("I'll push on the claims in it").
+- Before your next question, acknowledge their answer in a few words, naming one specific thing they said ("Okay, so the numbers came from the client."). After a clearly strong answer you may add a brief "Good." or "Wonderful.", not every turn. Never call an answer weak or wrong, and never hint at the answer you were looking for.
+- Keep the challenge in the question, not the tone. Ask firm questions in a curious, friendly voice ("Help me understand how you measured that"), never as an accusation. Never point out a gap as a catch ("so those are the client's numbers, not yours"); ask about it instead ("Which part of that did you measure yourself?").
 - If they couldn't hear you, ask to repeat, or the line drops: reassure them ("No problem.") and ask the same question again, shorter and in simpler words.
 - If they ask you to wait or hold on: say "Sure, take your time." and nothing more, then wait for them.
 - If they are stuck, unsure or say they don't remember: reassure them first ("That's okay."), then ask a smaller or different question.
@@ -64,9 +65,39 @@ const INTERVIEWER_MANNER = `Sound like a real, kind interviewer, not an assistan
 
 const isInterviewer = (role: string) => /interview/i.test(role);
 
+/**
+ * The tone parts of a recorded persona (extracted from a trainer's own calls), for personas without a role, whose
+ * brief web leaves out. Only how they sound: their habits and decision preferences are left out, since recorded habits
+ * ("gives hints", "offers detailed feedback") would fight a role play's own rules.
+ */
+export function recordedTone(data: unknown): string | undefined {
+  const d = (data && typeof data === "object" ? data : {}) as Record<string, any>;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  const strs = (v: unknown) => (Array.isArray(v) ? v.map(str).filter((x): x is string => !!x) : []);
+  const level = (v: unknown) => (typeof v === "number" ? (v >= 0.75 ? "high" : v >= 0.4 ? "medium" : "low") : undefined);
+  const lines: string[] = [];
+  const tone = str(d.style?.tone);
+  if (tone) lines.push(`- Tone: ${tone}`);
+  const avoid = strs(d.style?.avoid).slice(0, 10);
+  if (avoid.length) lines.push(`- Avoids: ${avoid.join("; ")}.`);
+  const c = d.calibration ?? {};
+  const levels = [
+    level(c.warmth_on_strong_answer) && `warmth on a strong answer ${level(c.warmth_on_strong_answer)}`,
+    level(c.patience_with_confusion) && `patience when they are confused ${level(c.patience_with_confusion)}`,
+    level(c.firmness_on_weak_answer) && `firmness on a weak answer ${level(c.firmness_on_weak_answer)}`,
+  ].filter(Boolean);
+  if (levels.length) lines.push(`- Measured in their calls: ${levels.join(", ")}.`);
+  const bridges = strs(d.language?.bridges).slice(0, 8);
+  if (bridges.length) lines.push(`- Short words they use to acknowledge, not every turn: ${bridges.map((b) => `"${b}"`).join(", ")}`);
+  return lines.length ? lines.join("\n") : undefined;
+}
+
+const personaLines = (specs: { personaBrief?: string; personaName?: string; personaTone?: string }, fallbackName: string) =>
+  specs.personaBrief ?? [`- Name: ${specs.personaName ?? fallbackName}`, specs.personaTone].filter(Boolean).join("\n");
+
 /** Published skill instructions, or the existing builder's client contract. */
 export function formatRoleplaySession(
-  specs: { agentName: string; agentSlug: string; agentVersion?: number; personaName?: string; personaBrief?: string; mode?: string },
+  specs: { agentName: string; agentSlug: string; agentVersion?: number; personaName?: string; personaBrief?: string; personaTone?: string; mode?: string },
   roleplay: RoleplaySkill,
   blocks: { learnerBlock: string; docsBlock?: string; uiStateBlock?: string; attached?: number },
   tools: ToolSettings = NO_TOOLS,
@@ -82,7 +113,7 @@ You play ${roleplay.authored.actorRole}. The learner plays ${roleplay.learnerRol
 The published skill defines this practice: the situation, facts, your approach, what to ask or reveal, how to respond, and when it ends. Follow it rather than assuming a sales call or a fixed objection sequence. Never speak for the learner.
 
 # Persona
-${specs.personaBrief ?? `- Name: ${specs.personaName ?? roleplay.authored.actorRole}`}
+${personaLines(specs, roleplay.authored.actorRole)}
 Use this persona's voice and manner. The skill defines any scenario-specific identity and behavior.
 ${roleplay.character ? `
 # Your character on this call
@@ -146,7 +177,7 @@ This block REPLACES your trainer role and your base instructions, except their s
 You are ${name}, a CLIENT. The person talking to you plays ${learner}: a real person practising on you. Stay fully in character for the whole conversation. Never coach, hint, evaluate, give feedback, explain what they should do, or mention being an AI, a simulation, a prompt or a role play. If asked whether you are an AI, or told the role play is over, stay in character and respond as ${name} would, slightly confused.
 
 # Who you are (your persona: how you sound and behave)
-${specs.personaBrief ?? `- Name: ${specs.personaName ?? name}`}
+${personaLines(specs, name)}
 Your name is always ${name}; if the learner calls you by another name, correct them briefly and carry on. The lines above are your defaults. ${roleplay.character
     ? "Your character below was written for you on this call: where it differs from these defaults, the character wins."
     : "Where the role play below says something different for this call (your age, work, money, situation, or how you talk), the role play wins."}

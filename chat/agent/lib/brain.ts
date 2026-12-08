@@ -2,7 +2,7 @@ import TWIN_PROMPT from "../../prompts/twin.md?raw";
 import TWIN_CALIBRATION_PROMPT from "../../prompts/twin-calibration.md?raw";
 import TWIN_PLAYBOOKS_INLINE_PROMPT from "../../prompts/twin-playbooks-inline.md?raw";
 import TWIN_PLAYBOOKS_SKILLS_PROMPT from "../../prompts/twin-playbooks-skills.md?raw";
-import { formatRoleplaySession, roleplaySkill, type RoleplaySkill } from "./roleplay";
+import { formatRoleplaySession, recordedTone, roleplaySkill, type RoleplaySkill } from "./roleplay";
 import { callSettings, formatCallBlock, formatWorkspaceBlock, NO_CALL_SETTINGS, NO_TOOLS, toolSettings, type CallSettings, type ToolSettings } from "./agent-tools";
 import { sessionMode } from "./session-mode";
 import { studioFetch, type RuntimeSession } from "./studio";
@@ -155,6 +155,8 @@ export type SessionSpecs = {
   personaSlug?: string;
   personaVersion?: number;
   personaVoice?: string;
+  /** A recorded persona's tone (roleplay.ts recordedTone); role plays use it when there is no personaBrief. */
+  personaTone?: string;
   /** The persona as prompt lines, rendered by web; replaces the recorded-style line when present. */
   personaBrief?: string;
   documents: AttachedDocument[];
@@ -276,6 +278,7 @@ export async function loadSessionContext(
     personaSlug: result.persona?.slug ?? personaSlug,
     personaVersion: result.persona?.version,
     personaVoice: hasPersonaProfile ? JSON.stringify(personaProfile).slice(0, 4000) : undefined,
+    personaTone: recordedTone(result.persona?.data),
     personaBrief: typeof result.personaBrief === "string" && result.personaBrief.trim() ? result.personaBrief.trim() : undefined,
     documents: anonymous ? [] : result.documents ?? [],
     warmOpening: (anonymous ? null : result.warmOpening ?? null) as SessionSpecs["warmOpening"],

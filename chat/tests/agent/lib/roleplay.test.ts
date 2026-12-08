@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { z } from "zod";
 import { formatSessionSpec, type SessionSpecs } from "../../../agent/lib/brain";
-import { roleplaySkill } from "../../../agent/lib/roleplay";
+import { recordedTone, roleplaySkill } from "../../../agent/lib/roleplay";
 import scenarioExamples from "../../../agent/tools/scenario_examples";
 import { endCallTool as endCall } from "../../../agent/tools/end_call";
 import { clearSessionModeCache, isRoleplaySession, primeSessionMode, roleplayGuard } from "../../../agent/lib/session-mode-lookup";
@@ -139,9 +139,35 @@ describe("client role play (kind ROLEPLAY with a SKILL.md)", () => {
     assert.match(interviewer, /"Sure, take your time\."/);
     assert.match(interviewer, /ask the same question again, shorter/);
     assert.doesNotMatch(interviewer, /Never praise or thank them/);
+    assert.match(interviewer, /Open warmly: welcome them by name/);
+    assert.match(interviewer, /brief "Good\." or "Wonderful\."/);
     const buyer = formatSessionSpec({ ...base, roleplay: roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { trainer_role: "Buyer", learner_role: "Agent" } }) });
     assert.match(buyer, /Never praise or thank them/);
     assert.doesNotMatch(buyer, /kind interviewer/);
+  });
+
+  test("a recorded persona without a role still lends its tone to a role play, never its hint or feedback habits", () => {
+    const data = {
+      name: "Asha",
+      style: { tone: "Direct and instructive.", avoid: ["does not dismiss the candidate's ideas outright"], habits: ["provides hints when the candidate is struggling"] },
+      calibration: { warmth_on_strong_answer: 0.8, patience_with_confusion: 0.9, firmness_on_weak_answer: 0.5 },
+      language: { bridges: ["Got it.", "Wonderful."] },
+      decision_preferences: { unknown: "narrow_hint" },
+    };
+    const tone = recordedTone(data);
+    assert.ok(tone);
+    assert.match(tone, /Tone: Direct and instructive\./);
+    assert.match(tone, /does not dismiss the candidate's ideas outright/);
+    assert.match(tone, /warmth on a strong answer high, patience when they are confused high, firmness on a weak answer medium/);
+    assert.match(tone, /"Got it\.", "Wonderful\."/);
+    assert.doesNotMatch(tone, /hint/);
+    assert.equal(recordedTone({ name: "Plain" }), undefined);
+
+    const roleplay = roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill: "# Résumé round", scenario: { trainer_role: "Interviewer", learner_role: "Candidate" } });
+    const prompt = formatSessionSpec({ ...base, roleplay, personaName: "Asha", personaBrief: undefined, personaTone: tone });
+    assert.match(prompt, /# Persona\n- Name: Asha\n- Tone: Direct and instructive\./);
+    // A persona with a role keeps web's brief, which already carries the recorded style.
+    assert.doesNotMatch(formatSessionSpec({ ...base, roleplay, personaTone: tone }), /- Tone:/);
   });
 
   test("example lookup takes identity from the session and leaves the default side to Studio", async () => {
