@@ -155,6 +155,25 @@ test("a résumé highlight stays on through re-renders, and a missed phrase neve
   expect(Number(await page.getByTestId("ticks").textContent())).toBeGreaterThan(20);
 });
 
+test("a phrase found only by its opening words stays highlighted through re-renders and is reported as highlighted", async ({ page }) => {
+  // 30 Nov 2026: a claim whose exact words weren't in the PDF was reported "not found" to the interviewer while a
+  // shorter match blinked on and off (each re-render searched again: the full phrase cleared it, the short one redrew it).
+  await visit(page);
+  await page.getByRole("button", { name: "Re-render continuously" }).click();
+  expect(await open("open_pdf", { fileId: contextId })).toMatchObject({ status: "completed" });
+  const highlight = page.locator('[style*="rgba(249, 115, 22"]');
+  expect(await open("highlight_document", { fileId: contextId, highlightQuery: "reduced latency by forty per cent" })).toMatchObject({ status: "completed" });
+  await expect(highlight.first()).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as unknown as { framesWithout: number };
+    w.framesWithout = 0;
+    const tick = () => { if (!document.querySelector('[style*="rgba(249, 115, 22"]')) w.framesWithout += 1; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+  await page.waitForTimeout(3_000);
+  expect(await page.evaluate(() => (window as unknown as { framesWithout: number }).framesWithout)).toBe(0);
+});
+
 test("replaying a confirmed PDF highlight returns the saved result without reopening the viewer", async ({ page }) => {
   await visit(page);
   expect(await open("open_pdf", { fileId: contextId })).toMatchObject({ status: "completed" });

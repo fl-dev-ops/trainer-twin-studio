@@ -47,7 +47,10 @@ export function PdfViewerSurface({
       if (status === "highlighted") return JSON.stringify({ ok: true, result: { status } });
       if (status === "not_found") {
         // A phrase that wraps across lines can miss an exact match; its opening words still mark the right line.
-        const loose = await viewerRef.current?.search?.(query) ?? "viewer_unavailable";
+        let loose = await viewerRef.current?.search?.(query) ?? "viewer_unavailable";
+        // The surface's own search for the same phrase (the effect below) can cancel this one; asking again then
+        // either finds it already highlighted or runs it to the end.
+        if (loose === "viewer_unavailable") loose = await viewerRef.current?.search?.(query) ?? "viewer_unavailable";
         if (loose === "highlighted") return JSON.stringify({ ok: true, result: { status: loose } });
         throw new Error("Text was not found in the PDF");
       }
