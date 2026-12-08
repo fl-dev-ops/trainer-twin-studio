@@ -143,7 +143,7 @@ export function formatWorkspaceBlock(tools: ToolSettings, { client }: { client: 
     tools.choice &&
       "- Multiple choice: surface open_choice { questionId, question, options: [{ id, text }], correctOptionId, code? }. The learner sees only this payload: when the question is about code, put the full snippet in code as { language, content } (it shows above the question). Never read the options aloud. get_choice_state before reacting to their pick: selectedId is their answer even before they submit; trust isCorrect, which never reaches the learner. highlight_choice { option_id } points at one option.",
     tools.preview &&
-      "- Preview: surface open_pdf { fileId }, open_image { fileId }, open_presentation { fileId, slideNumber? }; fileIds only from ATTACHED ARTIFACTS, never invented. Read a PDF with read_document. Before quoting or referring to a specific line in a PDF, call surface({ action: \"highlight_document\", payload: { fileId, highlightQuery } }) with an exact phrase from read_document. Do this on the opening turn too; opening the PDF is not a substitute for highlighting. If the highlight fails, do not claim it succeeded. Slides: get_presentation_state, set_presentation_slide (zero-based slide_index), next_presentation_slide, previous_presentation_slide.",
+      "- Preview: surface open_pdf { fileId }, open_image { fileId }, open_presentation { fileId, slideNumber? }; fileIds only from ATTACHED ARTIFACTS, never invented. Read a PDF with read_document. Before quoting or referring to a specific line in a PDF, call surface({ action: \"highlight_document\", payload: { fileId, highlightQuery } }) with an exact phrase from read_document. Do this on the opening turn too; opening the PDF is not a substitute for highlighting. If the highlight fails, do not claim it succeeded and do not retry it: say the claim in a few words. Slides: get_presentation_state, set_presentation_slide (zero-based slide_index), next_presentation_slide, previous_presentation_slide.",
   ].filter(Boolean);
   return `# Workspace for this call
 ${when} Never call it a tool or a system.
@@ -151,6 +151,7 @@ ${when} Never call it a tool or a system.
 - A new question gets a new questionId and a fresh surface. Never reopen a surface for a follow-up: it wipes the learner's work.
 - Read before you react (read_canvas_scene, get_code_state, read_code_range, get_choice_state, read_document); never guess what is on screen.
 - To talk about one part, highlight it first (highlight_whiteboard, highlight_code, highlight_choice, highlight_document), then say "the highlighted …". Never read code or options aloud.
+- A highlight that fails is never tried again, not even with a shorter phrase: the learner is waiting in silence. Ask your question at once without it, naming the part in a few words instead of "the highlighted …".
 ${lines.join("\n")}`;
 }
 

@@ -22,6 +22,16 @@ const HANGUP_WAIT_MS = 25_000;
  * and the queue moves on. Hang-ups wait on the goodbye instead (HANGUP_WAIT_MS).
  */
 const COMMAND_RUN_LIMIT_MS = 15_000;
+/**
+ * A highlight blocks the interviewer's next words (it highlights, then asks about the highlighted line), and a search
+ * normally answers in under a second. Past this it fails and the interviewer asks without it.
+ */
+const HIGHLIGHT_RUN_LIMIT_MS = 8_000;
+
+function runLimitMs(command: { tool: string; input: unknown }) {
+  const action = command.input && typeof command.input === "object" ? (command.input as { action?: unknown }).action : undefined;
+  return command.tool === "surface" && action === "highlight_document" ? HIGHLIGHT_RUN_LIMIT_MS : COMMAND_RUN_LIMIT_MS;
+}
 
 /** Mute, tell the worker to finish the goodbye, and resolve when it has left or the wait runs out. */
 export function requestAgentExit(room: Room, speak: boolean): Promise<void> {
@@ -249,11 +259,11 @@ export function LiveKitWorkspaceProvider({
       }
     }
 
-    function withRunLimit(command: { tool: string }, execution: ReturnType<typeof execute>): ReturnType<typeof execute> {
+    function withRunLimit(command: { tool: string; input: unknown }, execution: ReturnType<typeof execute>): ReturnType<typeof execute> {
       if (command.tool === "finish_session") return execution;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const limit = new Promise<Awaited<ReturnType<typeof execute>>>((resolve) => {
-        timer = setTimeout(() => resolve({ status: "failed", result: { ok: false, error: "The page took too long to do this" } }), COMMAND_RUN_LIMIT_MS);
+        timer = setTimeout(() => resolve({ status: "failed", result: { ok: false, error: "The page took too long to do this" } }), runLimitMs(command));
       });
       return Promise.race([execution, limit]).finally(() => clearTimeout(timer));
     }
