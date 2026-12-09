@@ -108,3 +108,37 @@ test("schema refusals come back as readable reasons, not exceptions", () => {
   expect(draftBrief(tooFewSteps)).toMatchObject({ ok: false, reasons: [expect.stringContaining("steps")] });
   expect(draftBrief({ ...fixture("bevan-missed-deadlines"), score: [1] })).toMatchObject({ ok: false });
 });
+
+test("ai.leads: the AI asks, keeps short turns and goes by its role; the manifest marks it ai_leads", () => {
+  const brief = fixture("olga-first-call");
+  brief.ai.leads = true;
+  const draft = draftBrief(brief);
+  if (!draft.ok) throw new Error(draft.reasons.join("; "));
+  expect(draft.skill).toContain("Ask, don't answer: lead with your questions");
+  expect(draft.skill).toContain("You go by your role. If the learner seems to call you by a name");
+  expect(draft.skill).toContain("Lead the conversation: ask one question at a time");
+  expect(draft.skill).not.toContain("It's Sara, actually.");
+  expect(draft.skill).not.toContain("Talk freely about surface things");
+  expect(draft.scenario).toMatchObject({ ai_leads: true });
+});
+
+test("a reacting AI (the default) keeps the buyer talk, corrects a wrong name and never says it is an AI", () => {
+  const draft = draftBrief(fixture("olga-first-call"));
+  if (!draft.ok) throw new Error("fixture must pass");
+  expect(draft.skill).toContain("Talk freely about surface things");
+  expect(draft.skill).toContain("It's Sara, actually.");
+  expect(draft.skill).toContain("Never mention being an AI");
+  expect(draft.skill).not.toContain("Lead the conversation");
+  expect(draft.scenario).not.toHaveProperty("ai_leads");
+  // Buyer talk no longer tells the AI both to talk freely and to answer and stop.
+  expect(draft.skill).not.toContain("Answer what was asked and stop");
+});
+
+test("ai.introducesAsAi: the AI says it is an AI simulator at the start, in place of never mentioning it", () => {
+  const brief = fixture("olga-first-call");
+  brief.ai.introducesAsAi = true;
+  const draft = draftBrief(brief);
+  if (!draft.ok) throw new Error(draft.reasons.join("; "));
+  expect(draft.skill).toContain("say briefly that you are an AI simulator playing this role");
+  expect(draft.skill).not.toContain("Never mention being an AI");
+});

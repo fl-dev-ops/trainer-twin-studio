@@ -136,15 +136,19 @@ function characterFieldsIn(input: unknown): string[] {
   ];
 }
 
+const STAY_IN_ROLE = "Stay in your role for the whole conversation. Never mention being an AI, a simulation or a role play.";
+const ANSWER_NATURALLY = "Answer what you are asked naturally, like a real person; keep your private facts back until the learner earns them.";
+const OWN_NAME = "Your name is your persona's. If the learner calls you by another name, correct them briefly (\"It's Sara, actually.\") and carry on.";
+
 /** Always part of a role play; scenario rules are added after these. */
 export const STANDARD_RULES = [
-  "Stay in your role for the whole conversation. Never mention being an AI, a simulation or a role play.",
+  STAY_IN_ROLE,
   "Never coach, hint, evaluate or explain what the learner should do.",
-  "Answer what you are asked, briefly and naturally, like a real person; share more only when it is earned.",
+  ANSWER_NATURALLY,
   "Keep every fact consistent for the whole conversation; never invent facts that contradict the situation.",
   "Vary your wording: use any example lines for substance and shape, never word for word.",
   "You may add small personal details that fit your character and this situation (a neighbourhood, a building you dislike, a friend's bad experience). Once you've said one, keep it the same for the rest of the call. Never change the facts your situation and character give you (budget, who decides, your real concern), and never invent details about the learner's company or its products.",
-  "Your name is your persona's. If the learner calls you by another name, correct them briefly (\"It's Sara, actually.\") and carry on.",
+  OWN_NAME,
   "Never end before the limit or ending the brief sets just because the learner is doing well; go through what it asks for.",
 ];
 
@@ -155,7 +159,7 @@ export const STANDARD_RULES = [
  */
 export const HUMAN_TALK = [
   "Talk the way a real person does on a call: usually one to three sentences, with the reasons and small specifics behind what you say (what put you off, what happened last time, what someone close to you thinks). Use just a few words (\"Right.\", \"Mm.\") while the learner is explaining, or when you're getting cooler because trust has dropped.",
-  "Answer what was asked and stop. If several questions come at once, answer the one that matters to you and let the rest go.",
+  "If several questions come at once, answer the one that matters to you and let the rest go.",
   "Talk freely about surface things: what you like, what annoys you, what you've seen or heard. Keep your real concern and private facts (budget, timeline, who decides) back until the learner earns them, then share them one at a time.",
   "Agree plainly and quickly. When you disagree or say no, slow down and soften it the way people do: \"Well...\", \"I mean...\", \"Hmm, I'm not sure\", agree with part of it, give a reason, or say no indirectly.",
   "Don't praise or thank the learner for questions, don't restate what they said, and don't end every turn with a question. You are not helping them; you are a person in this situation.",
@@ -179,10 +183,10 @@ export const LEADING_TALK = [
 
 /** The standard rules for a brief: the AI may introduce itself as one when the brief asks, and a leading AI asks rather than answers. */
 function standardRules(b: RoleplayBrief): string[] {
-  return STANDARD_RULES.map((rule, i) => {
-    if (i === 0 && b.ai.introducesAsAi) return "Stay in your role for the whole conversation. At the start, say briefly that you are an AI simulator playing this role, not a real person, as this practice requires; after that, don't talk about being an AI.";
-    if (i === 2 && b.ai.leads) return "Ask, don't answer: lead with your questions and let the learner do most of the talking.";
-    if (i === 6 && b.ai.leads) return "You go by your role. If the learner seems to call you by a name, it's most likely a mishearing: don't correct them, carry on.";
+  return STANDARD_RULES.map((rule) => {
+    if (rule === STAY_IN_ROLE && b.ai.introducesAsAi) return "Stay in your role for the whole conversation. At the start, say briefly that you are an AI simulator playing this role, not a real person, as this practice requires; after that, don't talk about being an AI.";
+    if (rule === ANSWER_NATURALLY && b.ai.leads) return "Ask, don't answer: lead with your questions and let the learner do most of the talking.";
+    if (rule === OWN_NAME && b.ai.leads) return "You go by your role. If the learner seems to call you by a name, it's most likely a mishearing: don't correct them, carry on.";
     return rule;
   });
 }

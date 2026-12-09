@@ -148,6 +148,33 @@ describe("client role play (kind ROLEPLAY with a SKILL.md)", () => {
     assert.doesNotMatch(buyer, /kind interviewer/);
   });
 
+  test("brief role plays: a buyer talks like a real caller and learns the name in the call; a leading AI goes by its role and waits out an unfinished turn", () => {
+    const skill = "# Brief role play";
+    const brief = (scenario: Record<string, unknown>) => roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { source: "brief", learner_role: "Candidate", ...scenario } });
+
+    const buyer = formatSessionSpec({ ...base, roleplay: brief({ trainer_role: "Buyer" }) });
+    assert.match(buyer, /usually one to three sentences/);
+    assert.match(buyer, /You only know the learner's name if they say it/);
+    assert.match(buyer, /correct them briefly/);
+    assert.match(buyer, /never mention them, and don't apply them to meetings/);
+    assert.doesNotMatch(buyer, /unfinished/);
+
+    // A brief interviewer sets its own warmth (friendly or challenging), so it gets the leading default, not the interviewer manner.
+    const leading = formatSessionSpec({ ...base, roleplay: brief({ trainer_role: "Interviewer", ai_leads: true }) });
+    assert.match(leading, /Default: you lead\. Ask one question at a time/);
+    assert.match(leading, /You go by your role\. If the learner seems to call you by a name/);
+    assert.match(leading, /latest turn is unfinished/);
+    assert.match(leading, /Call the learner by the name in LEARNER DATA/);
+    assert.doesNotMatch(leading, /kind interviewer/);
+
+    // ai_leads only counts on a brief; an ingested interview (Vasanth's) keeps the interviewer manner and the old name rules.
+    const ingested = formatSessionSpec({ ...base, roleplay: roleplaySkill("ROLEPLAY", { source: "scenario-ingest", skill, scenario: { trainer_role: "Interviewer", ai_leads: true } }) });
+    assert.match(ingested, /kind interviewer/);
+    assert.match(ingested, /correct them briefly/);
+    assert.doesNotMatch(ingested, /never mention them, and don't apply them/);
+    assert.doesNotMatch(ingested, /latest turn is unfinished/);
+  });
+
   test("a recorded persona without a role still lends its tone to a role play, never its hint or feedback habits", () => {
     const data = {
       name: "Asha",
