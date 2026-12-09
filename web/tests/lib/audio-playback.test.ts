@@ -142,6 +142,19 @@ test("normal streamed PCM still preserves odd-byte framing and the final short b
   expect(stream.locked).toBe(false);
 });
 
+test("playback resolves once the audio has played, and Stop ends the wait at once", async () => {
+  const pcm = (count: number) => new Response(new Uint8Array(new Int16Array(count).buffer), { headers: { "X-Sample-Rate": "1000" } });
+  let started = performance.now();
+  await playPcmStream(pcm(300));
+  expect(performance.now() - started).toBeGreaterThanOrEqual(300);
+
+  started = performance.now();
+  const playing = playPcmStream(pcm(5000));
+  setTimeout(stopPlayback, 50);
+  await playing;
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
 test("unexpected stream and cancellation errors are propagated", async () => {
   let producer!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({ start(controller) { producer = controller; } });

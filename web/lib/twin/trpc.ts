@@ -598,9 +598,12 @@ const calibrationsRouter = t.router({
       openPack(ctx.user.orgId, found.id, ctx.user.id),
       twinScore(ctx.user.orgId, found.id, "cards").then(shownScore),
       pausedReason(ctx.user.orgId, "studio"),
-      db.agent.findUniqueOrThrow({ where: { id: found.id }, select: { persona: personaFace } }),
+      db.agent.findUniqueOrThrow({ where: { id: found.id }, select: { data: true, persona: { select: { ...personaFace.select, voiceId: true } } } }),
       orgAdmin(ctx.user.orgId),
     ]);
+    // The voice its calls use (lib/session-activation.ts): the agent's own, else its persona's.
+    const ownVoice = asRecord(persona.data).voiceId;
+    const voiceId = typeof ownVoice === "string" && ownVoice ? ownVoice : persona.persona.voiceId;
     // The practice check Start runs (specs/practice.md rules 1, 12): the calibrate page shows its refusal instead of Start.
     const blocked = await practicePerson(ctx.user.orgId, ctx.user.id)
       .then((person) => startAllowance(ctx.user.orgId, person))
@@ -611,6 +614,8 @@ const calibrationsRouter = t.router({
     return {
       name: found.name,
       face: { person: admin, avatarUrl: aiAvatarUrl(persona.persona) },
+      /** The twin's voice, so pack answers can be heard as it would say them; null: text only. */
+      voiceId: voiceId ?? null,
       calibrations: rows.map((row) => omitRatings(row)),
       /** Packs (lib/calibration/methods/cards.ts), and the twin's score from the coach's (lib/calibration/score.ts). */
       cards,

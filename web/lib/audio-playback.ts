@@ -44,7 +44,7 @@ export function splitPcm(carry: Uint8Array, chunk: Uint8Array, sliceSamples: num
   return { slices, carry: bytes.slice(offset) };
 }
 
-/** Consume a /api/tts/speech response (raw 16-bit PCM) and play it live. */
+/** Consume a /api/tts/speech response (raw 16-bit PCM) and play it live; resolves once it has finished playing. */
 export async function playPcmStream(response: Response, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     await response.body?.cancel(signal.reason);
@@ -81,9 +81,11 @@ export async function playPcmStream(response: Response, signal?: AbortSignal): P
   const reader = response.body.getReader();
   let cancelled = false;
   let cancellation: Promise<void> | undefined;
+  let stopWaiting = () => {};
   function cancel() {
     if (cancelled) return;
     cancelled = true;
+    stopWaiting();
     cancellation = reader.cancel(signal?.reason);
     for (const source of sources) {
       source.stop();
@@ -102,6 +104,17 @@ export async function playPcmStream(response: Response, signal?: AbortSignal): P
       next.slices.forEach(schedule);
       carry = next.carry;
       if (done) break;
+    }
+    // Resolve when the last scheduled slice has played, not when the download ends; Stop resolves at once.
+    const left = nextTime - context.currentTime;
+    if (!cancelled && sources.size && left > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left * 1000);
+        stopWaiting = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
     }
   } finally {
     liveStreams.delete(cancel);
