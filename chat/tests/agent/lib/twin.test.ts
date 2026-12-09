@@ -31,7 +31,8 @@ describe("twin", () => {
     assert.ok(prompt.includes("There is no agenda, question quota or evidence grading."));
     assert.ok(prompt.includes("Do not call search_knowledge"));
     assert.ok(prompt.includes("comes to you with a real situation"));
-    assert.ok(prompt.includes("the exact words to say to their client"));
+    assert.ok(prompt.includes("the exact words to say to the person they are dealing with"));
+    assert.ok(!/their client right now|mid-deal/.test(prompt), "no sales-only wording");
     assert.ok(prompt.includes("Do not offer practice or a role play"));
     assert.ok(!prompt.includes("Off-plan coaching desc"), "descriptions come from eve's skill announcement");
     assert.ok(!prompt.includes("INTERVIEW SETTINGS"));
