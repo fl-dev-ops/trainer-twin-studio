@@ -16,6 +16,8 @@ export const roleplayBrief = z.object({
   learnerBrief: text(1000).describe("Shown to the learner before the call, written to them: who they are, the situation, the outcome to aim for, the time limit. Never the AI's hidden concerns or how it will react."),
   ai: z.object({
     role: text(80).describe("The AI's role in a few words: Buyer, Interviewer, Employee, Co-founder, Audience member."),
+    leads: z.boolean().optional().describe("true when the AI leads the conversation and asks the questions (an interviewer, a stakeholder questioning a presentation); leave it out when the AI reacts to the learner (a buyer, a client, an employee)."),
+    introducesAsAi: z.boolean().optional().describe("true only when the trainer requires the AI to say at the start that it is an AI simulator, not a real person."),
   }).strict(),
   learner: z.object({
     role: text(80).describe("Who the learner plays, e.g. Real estate agent, Candidate, Founder."),
