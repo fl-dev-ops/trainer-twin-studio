@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Square, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FeelsLikeMeIcon, FeelsOffIcon } from "@/components/calibration/call-icons";
-import { Bubble, TwinPortrait } from "@/components/calibration/parts";
+import { Bubble, PILL, TwinPortrait } from "@/components/calibration/parts";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { generateSpeech, playPcmStream, stopPlayback } from "@/lib/audio-playback";
 import { OFF_REASONS, type OffReason } from "@/lib/calibration/reasons";
 import { dashRoute } from "@/lib/routes";
 import { twinClient } from "@/lib/twin/client";
@@ -18,7 +19,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * Calibrating by cards: one question at a time, the twin's answer, "Feels like me" or "Feels off" (with what was off,
- * and what they would have said). Every answer and mark is saved by the server as it happens, so leaving loses nothing.
+ * and what they would have said). With a voice, each answer is also read out in it, as the twin would say it on a call.
+ * Every answer and mark is saved by the server as it happens, so leaving loses nothing.
  */
 
 type Started = TwinOutputs["calibrations"]["cards"]["start"];
@@ -61,10 +63,12 @@ async function askStreaming(sessionId: string, answerId: string, onText: (text: 
 
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : "Something went wrong. Try again.");
 
-export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = null, score: firstScore = null }: {
+export function CalibrationCards({ slug, twinName, photoUrl, voiceId = null, blocked, resume = null, score: firstScore = null }: {
   slug: string;
   twinName: string;
   photoUrl: string | null;
+  /** The twin's voice: answers are read out in it. Null: text only. */
+  voiceId?: string | null;
   blocked: string | null;
   /** Their unfinished pack, which Start picks up where they left off. */
   resume?: { marked: number; total: number } | null;
@@ -84,6 +88,35 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
   // The twin's reply as it is written, until the saved one replaces it.
   const [streaming, setStreaming] = useState("");
 
+  // The answer being read out (its card id), and whether the voice failed (the answer can still be marked).
+  const [speaking, setSpeaking] = useState<string | null>(null);
+  const [voiceFailed, setVoiceFailed] = useState(false);
+  const speech = useRef<AbortController | null>(null);
+  const silence = useCallback(() => {
+    speech.current?.abort();
+    speech.current = null;
+    stopPlayback();
+    setSpeaking(null);
+  }, []);
+  const speak = useCallback(async (cardId: string, text: string) => {
+    if (!voiceId || !text.trim()) return;
+    silence();
+    const controller = new AbortController();
+    speech.current = controller;
+    setSpeaking(cardId);
+    setVoiceFailed(false);
+    try {
+      await playPcmStream(await generateSpeech(voiceId, text, true, controller.signal), controller.signal);
+    } catch {
+      if (!controller.signal.aborted) setVoiceFailed(true);
+    } finally {
+      if (speech.current === controller) {
+        speech.current = null;
+        setSpeaking(null);
+      }
+    }
+  }, [voiceId, silence]);
+
   const ask = async (card: Card, session: string) => {
     setBusy("ask");
     setError(null);
@@ -91,6 +124,7 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
     try {
       const { reply } = await askStreaming(session, card.id, (text) => setStreaming((all) => all + text));
       update(card.id, { reply });
+      void speak(card.id, reply);
     } catch (error) {
       // The visit ended elsewhere (another tab, a call): nothing to end here, and Try again opens a new one.
       const ended = error instanceof AskError && error.code === "calibration_ended";
@@ -116,10 +150,11 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
     window.addEventListener("pagehide", endVisit);
     return () => {
       here.current = false;
+      silence();
       window.removeEventListener("pagehide", endVisit);
       endVisit();
     };
-  }, [endVisit]);
+  }, [endVisit, silence]);
 
   const start = async () => {
     setBusy("start");
@@ -134,7 +169,10 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
       setCards(started.run.cards);
       const next = started.run.cards.find((card) => !card.verdict);
       if (next && next.reply === null) await ask(next, started.sessionId);
-      else setBusy(null);
+      else {
+        if (next?.reply) void speak(next.id, next.reply);
+        setBusy(null);
+      }
     } catch (error) {
       setError(messageOf(error));
       setBusy(null);
@@ -144,6 +182,7 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
   const mark = async (card: Card, rating: "like" | "off", reasons: OffReason[] = [], correction: string | null = null) => {
     setBusy("mark");
     setError(null);
+    silence();
     try {
       const { complete, score: newScore } = await twinClient.calibrations.cards.mark.mutate({ answerId: card.id, rating, reasons, correction });
       if (newScore) setScore(newScore);
@@ -203,7 +242,17 @@ export function CalibrationCards({ slug, twinName, photoUrl, blocked, resume = n
                 {current.skill ? <p className="text-xs text-muted-foreground">{current.skill}</p> : null}
                 <Bubble speaker="you">{current.question}</Bubble>
                 <div aria-live="polite">
-                  {current.reply !== null ? <Bubble speaker="twin">{current.reply}</Bubble> : streaming.trim() ? (
+                  {current.reply !== null ? (
+                    <div className="flex flex-col items-start gap-2">
+                      <Bubble speaker="twin">{current.reply}</Bubble>
+                      {voiceId ? (
+                        <button type="button" className={PILL} onClick={() => (speaking === current.id ? silence() : void speak(current.id, current.reply ?? ""))}>
+                          {speaking === current.id ? <><Square className="size-3.5" aria-hidden />Stop</> : <><Volume2 className="size-4" aria-hidden />Listen</>}
+                        </button>
+                      ) : null}
+                      {voiceFailed && speaking === null ? <p className="text-xs text-muted-foreground">Couldn’t play your twin’s voice. You can still read and mark the answer.</p> : null}
+                    </div>
+                  ) : streaming.trim() ? (
                     <Bubble speaker="twin">{streaming.trimStart()}</Bubble>
                   ) : busy === "ask" ? (
                     <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner className="size-4" />Your twin is answering…</p>
