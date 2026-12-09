@@ -1,4 +1,4 @@
-import { gateway, wrapLanguageModel } from "ai";
+import { gateway, wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 import { defineAgent, defineDynamic } from "eve";
 import { hedgedStreamMiddleware, routeTo } from "./lib/hedge";
 import { SPEAKING_MODEL, SPEAKING_ROUTE } from "./lib/models";
@@ -12,15 +12,31 @@ import { authorizeRuntimeSession, runtimeFromContext } from "./lib/studio";
 const BACKUP_ROUTE = SPEAKING_ROUTE;
 /** Off unless set (ms). It didn't help in heavy-thinking windows; see plans/voice-latency-optimization.md. */
 const HEDGE_AFTER_MS = Number(process.env.GEMINI_HEDGE_AFTER_MS ?? 0);
+/**
+ * A non-Google speaking model runs with reasoning off, so a call with no output after a few seconds is a stalled host,
+ * not thinking (30 Nov 2026, a live interview: one DeepSeek call took 23 s against a ~3 s norm and the candidate waited
+ * in silence). A copy on the same pinned provider usually answers in ~2-3 s; whichever speaks first wins. 0 turns it off.
+ */
+const OTHER_HEDGE_AFTER_MS = Number(process.env.EXP_SPEAKING_HEDGE_AFTER_MS ?? 5_000);
 
 function speakingModel() {
   // A non-Google speaking model (models.ts) runs with reasoning off (EXP_SPEAKING_REASONING), like Gemini's thinkingLevel "low" in voice.
   // eve passes only providerOptions, so the reasoning setting goes in through a middleware.
   if (!SPEAKING_MODEL.startsWith("google/")) {
     const reasoning = (process.env.EXP_SPEAKING_REASONING?.trim() || "none") as "none" | "minimal" | "low" | "medium" | "high";
+    const withReasoning = { specificationVersion: "v4", transformParams: async ({ params }) => ({ ...params, reasoning }) } satisfies LanguageModelMiddleware;
+    if (!(OTHER_HEDGE_AFTER_MS > 0)) return wrapLanguageModel({ model: gateway(SPEAKING_MODEL), middleware: withReasoning });
     return wrapLanguageModel({
       model: gateway(SPEAKING_MODEL),
-      middleware: { specificationVersion: "v4", transformParams: async ({ params }) => ({ ...params, reasoning }) },
+      middleware: [
+        withReasoning,
+        hedgedStreamMiddleware({
+          afterMs: OTHER_HEDGE_AFTER_MS,
+          onSettled: (event) => {
+            if (event.hedged) console.info("[hedge] " + JSON.stringify({ model: SPEAKING_MODEL, route: SPEAKING_ROUTE, afterMs: OTHER_HEDGE_AFTER_MS, ...event }));
+          },
+        }),
+      ],
     });
   }
   if (!(HEDGE_AFTER_MS > 0)) return SPEAKING_MODEL;

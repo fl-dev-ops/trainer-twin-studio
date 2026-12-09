@@ -45,28 +45,25 @@ export function PdfViewerSurface({
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       const status = await viewerRef.current?.searchExact?.(query) ?? "viewer_unavailable";
       if (status === "highlighted") return JSON.stringify({ ok: true, result: { status } });
-      if (status === "not_found") throw new Error("Text was not found in the PDF");
+      if (status === "not_found") {
+        // A phrase that wraps across lines can miss an exact match; its opening words still mark the right line.
+        let loose = await viewerRef.current?.search?.(query) ?? "viewer_unavailable";
+        // The surface's own search for the same phrase (the effect below) can cancel this one; asking again then
+        // either finds it already highlighted or runs it to the end.
+        if (loose === "viewer_unavailable") loose = await viewerRef.current?.search?.(query) ?? "viewer_unavailable";
+        if (loose === "highlighted") return JSON.stringify({ ok: true, result: { status: loose } });
+        throw new Error("Text was not found in the PDF");
+      }
     }
     throw new Error("PDF viewer is not ready to highlight text");
   }, () => Boolean(source && loadedSource === source)), [loadedSource, register, source]);
 
+  // One search once the document is loaded and again only when the phrase changes. Repeating it
+  // (it used to fire five times per phrase) clears and redraws the highlight each time.
   useEffect(() => {
-    if (!highlightQuery || exactHighlight) return;
-    const runSearch = () => {
-      if (viewerRef.current?.search) {
-        viewerRef.current.search(highlightQuery);
-      }
-    };
-    runSearch();
-    const t1 = setTimeout(runSearch, 300);
-    const t2 = setTimeout(runSearch, 800);
-    const t3 = setTimeout(runSearch, 1500);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
-  }, [highlightQuery, source, exactHighlight]);
+    if (!highlightQuery || exactHighlight || !source || loadedSource !== source) return;
+    void viewerRef.current?.search?.(highlightQuery);
+  }, [highlightQuery, source, loadedSource, exactHighlight]);
 
   useEffect(() => {
     if (!exactHighlight || !highlightQuery || !searchRequestId || !source || loadedSource !== source) return;
@@ -128,14 +125,10 @@ export function PdfViewerSurface({
             fileName={fileName}
             className="h-full"
             showUpload={false}
-            initialSearchQuery={exactHighlight ? undefined : highlightQuery}
             onDocumentLoadSuccess={() => {
               setLoadedSource(source);
               if (initialPage && initialPage > 1) {
                 setTimeout(() => viewerRef.current?.scrollToPage(initialPage), 150);
-              }
-              if (highlightQuery && !exactHighlight) {
-                setTimeout(() => viewerRef.current?.search?.(highlightQuery), 250);
               }
             }}
           />

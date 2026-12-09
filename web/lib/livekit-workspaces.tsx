@@ -16,6 +16,22 @@ import {
 import { Room, RoomEvent } from "livekit-client";
 
 const HANGUP_WAIT_MS = 25_000;
+/**
+ * The page runs commands one at a time, so a command that never settles would hold every later one
+ * (in a live call: no more highlights for minutes and a hang-up that timed out). Past this it fails
+ * and the queue moves on. Hang-ups wait on the goodbye instead (HANGUP_WAIT_MS).
+ */
+const COMMAND_RUN_LIMIT_MS = 15_000;
+/**
+ * A highlight blocks the interviewer's next words (it highlights, then asks about the highlighted line), and a search
+ * normally answers in under a second. Past this it fails and the interviewer asks without it.
+ */
+const HIGHLIGHT_RUN_LIMIT_MS = 8_000;
+
+function runLimitMs(command: { tool: string; input: unknown }) {
+  const action = command.input && typeof command.input === "object" ? (command.input as { action?: unknown }).action : undefined;
+  return command.tool === "surface" && action === "highlight_document" ? HIGHLIGHT_RUN_LIMIT_MS : COMMAND_RUN_LIMIT_MS;
+}
 
 /** Mute, tell the worker to finish the goodbye, and resolve when it has left or the wait runs out. */
 export function requestAgentExit(room: Room, speak: boolean): Promise<void> {
@@ -243,6 +259,15 @@ export function LiveKitWorkspaceProvider({
       }
     }
 
+    function withRunLimit(command: { tool: string; input: unknown }, execution: ReturnType<typeof execute>): ReturnType<typeof execute> {
+      if (command.tool === "finish_session") return execution;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<Awaited<ReturnType<typeof execute>>>((resolve) => {
+        timer = setTimeout(() => resolve({ status: "failed", result: { ok: false, error: "The page took too long to do this" } }), runLimitMs(command));
+      });
+      return Promise.race([execution, limit]).finally(() => clearTimeout(timer));
+    }
+
     async function run(command: { id: string; tool: string; input: unknown }) {
       const key = `${sessionId}:${command.id}`;
       let execution = results.current.get(key);
@@ -254,7 +279,7 @@ export function LiveKitWorkspaceProvider({
         });
         if (!claim.ok) throw new Error("Workspace claim failed");
         if (!(await claim.json()).claimed || signal.aborted) return;
-        execution = results.current.get(key) ?? execute(command);
+        execution = results.current.get(key) ?? withRunLimit(command, execute(command));
         results.current.set(key, execution);
       }
       const outcome = await execution;

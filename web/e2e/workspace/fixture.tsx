@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { loader } from "@monaco-editor/react";
 import { LiveKitWorkspaceProvider } from "@/lib/livekit-workspaces";
@@ -17,6 +17,14 @@ function Fixture() {
   const [ended, setEnded] = useState(false);
   const [active, setActive] = useState(true);
   const [opens, setOpens] = useState(0);
+  // A live call re-renders the stage on every transcript update; this stands in for that.
+  const [ticking, setTicking] = useState(false);
+  const [ticks, setTicks] = useState(0);
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = setInterval(() => setTicks((value) => value + 1), 100);
+    return () => clearInterval(timer);
+  }, [ticking]);
   const pending = useRef<((value: { status: string }) => void) | null>(null);
   const open = (next: AgentSurface) => {
     setOpens((value) => value + 1);
@@ -29,6 +37,8 @@ function Fixture() {
     <output data-testid="ended">{String(ended)}</output>
     <output data-testid="opens">{opens}</output>
     <button onClick={() => setActive((value) => !value)}>Toggle connection</button>
+    <button onClick={() => setTicking(true)}>Re-render continuously</button>
+    <output data-testid="ticks">{ticks}</output>
     <main style={{ height: 650, width: 1000 }} key={surface?.key}>
       {surface?.tool === "code" && <CodeEditor initialLanguage={surface.language} initialCode={surface.starterCode} instructions={surface.instructions} readOnly={surface.readOnly} />}
       {surface?.tool === "canvas" && <Whiteboard question={surface.question} onSubmit={async () => true} />}

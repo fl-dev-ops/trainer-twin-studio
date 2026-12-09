@@ -1429,6 +1429,7 @@ export function SessionView({
                         <ScenarioIntro
                           key={agent}
                           src={introPlaybackSrc ?? introSrc}
+                          room={connected ? room : null}
                           onFinished={() => setIntroDone(true)}
                           className="h-full min-h-0 w-full"
                         />
@@ -1748,12 +1749,73 @@ export function LearnerBrief({ text }: { text: string }) {
   );
 }
 
+/**
+ * The intro <video>'s sound as a track to publish. captureStream leaves the page's own playback untouched (Chrome,
+ * Edge, Firefox); where it is missing (Safari) the sound is routed through Web Audio to both the speakers and the track.
+ * Null when neither is possible.
+ */
+async function introAudioTrack(el: HTMLVideoElement): Promise<{ track: MediaStreamTrack; stop: () => void } | null> {
+  const capture = el as HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
+  const captureStream = capture.captureStream?.bind(el) ?? capture.mozCaptureStream?.bind(el);
+  if (captureStream) {
+    try {
+      const stream = captureStream();
+      // The audio track appears only once the media has loaded.
+      const track = stream.getAudioTracks()[0] ?? await new Promise<MediaStreamTrack | undefined>((resolve) => {
+        const timer = window.setTimeout(() => resolve(undefined), 15_000);
+        stream.addEventListener("addtrack", (event) => {
+          if (event.track.kind !== "audio") return;
+          clearTimeout(timer);
+          resolve(event.track);
+        });
+      });
+      return track ? { track, stop: () => track.stop() } : null;
+    } catch (error) {
+      console.warn("Could not capture the intro's sound:", error);
+      return null;
+    }
+  }
+  try {
+    const context = introAudioContext(el);
+    if (!context) return null;
+    const destination = context.audio.createMediaStreamDestination();
+    context.source.connect(destination);
+    void context.audio.resume().catch(() => undefined);
+    const track = destination.stream.getAudioTracks()[0];
+    if (!track) return null;
+    return { track, stop: () => { context.source.disconnect(destination); track.stop(); } };
+  } catch (error) {
+    console.warn("Could not capture the intro's sound:", error);
+    return null;
+  }
+}
+
+/** One Web Audio source per <video> for its lifetime (a second createMediaElementSource throws). */
+const introAudioContexts = new WeakMap<HTMLVideoElement, { audio: AudioContext; source: MediaElementAudioSourceNode }>();
+function introAudioContext(el: HTMLVideoElement) {
+  const existing = introAudioContexts.get(el);
+  if (existing) return existing;
+  if (typeof AudioContext === "undefined") return null;
+  const audio = new AudioContext();
+  const source = audio.createMediaElementSource(el);
+  source.connect(audio.destination); // keep it audible in the page
+  const made = { audio, source };
+  introAudioContexts.set(el, made);
+  return made;
+}
+
+/** How long the intro waits for the call to connect before it plays anyway (its sound then misses the recording's start). */
+const INTRO_WAIT_FOR_ROOM_MS = 5_000;
+
 function ScenarioIntro({
   src,
+  room,
   onFinished,
   className,
 }: {
   src: string;
+  /** The connected call, or null while it connects. The intro's sound is published into it for the recording. */
+  room: Room | null;
   onFinished?: () => void;
   className?: string;
 }) {
@@ -1763,16 +1825,61 @@ function ScenarioIntro({
   const [muted, setMuted] = useState(false);
   const [needsTap, setNeedsTap] = useState(false);
   const [releaseDeadline, setReleaseDeadline] = useState<number | null>(null);
+  // Start once the call is connected (so the recording has the intro's sound from its first word), or after a short wait.
+  const [roomWaitOver, setRoomWaitOver] = useState(false);
+  const canStart = room !== null || roomWaitOver;
+  // The video first loads in CORS mode so its sound can be captured. A host that doesn't allow that makes the load
+  // fail; it then reloads without CORS and plays as before, with no intro sound in the recording.
+  const [corsMode, setCorsMode] = useState(true);
+  // Capture only after a CORS load has worked: Web Audio on a non-CORS video would silence it in the page too.
+  const [corsLoaded, setCorsLoaded] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRoomWaitOver(true), INTRO_WAIT_FOR_ROOM_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     const el = video.current;
-    if (!el) return;
-    el.play().catch(() => {
+    if (!el || !canStart) return;
+    if (!corsMode) el.load(); // the crossorigin attribute changed; it takes effect only on a reload
+    // Only a blocked autoplay (NotAllowedError) means mute or tap; a failed load is onError's (the CORS fallback).
+    el.play().catch((error: unknown) => {
+      if ((error as { name?: string })?.name !== "NotAllowedError") return;
       el.muted = true;
       setMuted(true);
-      el.play().catch(() => setNeedsTap(true));
+      el.play().catch((retryError: unknown) => {
+        if ((retryError as { name?: string })?.name === "NotAllowedError") setNeedsTap(true);
+      });
     });
-  }, [latchedSrc]);
+  }, [latchedSrc, canStart, corsMode]);
+
+  // The intro plays in this page only, so the call recording (LiveKit room composite) never heard it. Publish its
+  // sound into the call as its own track. It is not a microphone track: the voice agent listens to the
+  // microphone only, so it never takes the intro for the learner speaking.
+  useEffect(() => {
+    const el = video.current;
+    if (!el || !room || !corsLoaded) return;
+    let cancelled = false;
+    let intro: { track: MediaStreamTrack; stop: () => void } | null = null;
+    let published = false;
+    void (async () => {
+      intro = await introAudioTrack(el);
+      if (!intro || cancelled) return intro?.stop();
+      try {
+        await room.localParticipant.publishTrack(intro.track, { name: "intro-audio", source: Track.Source.Unknown });
+        published = true;
+        if (cancelled) await room.localParticipant.unpublishTrack(intro.track, false);
+      } catch (error) {
+        console.error("Could not add the intro's sound to the recording:", error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (intro && published) void room.localParticipant.unpublishTrack(intro.track, false).catch(() => undefined);
+      intro?.stop();
+    };
+  }, [room, corsLoaded]);
 
   useEffect(() => {
     if (releaseDeadline === null) return;
@@ -1801,12 +1908,20 @@ function ScenarioIntro({
       <video
         ref={video}
         src={latchedSrc}
+        // CORS mode so its sound can be captured for the recording (our S3 allows our domains); dropped if the load fails.
+        crossOrigin={corsMode ? "anonymous" : undefined}
         playsInline
         muted={muted}
         className="size-full object-contain"
         onEnded={onFinished}
-        onError={() => onFinished?.()}
-        onLoadedMetadata={armReleaseDeadline}
+        onError={() => {
+          if (corsMode) setCorsMode(false);
+          else onFinished?.();
+        }}
+        onLoadedMetadata={() => {
+          if (corsMode) setCorsLoaded(true);
+          armReleaseDeadline();
+        }}
       />
       {/* No overlay pills: intro videos carry their own name card and branding. */}
       {needsTap ? (

@@ -27,6 +27,10 @@ export const roleplayBriefSchema = z.object({
   ai: z.object({
     /** The AI's role in a few words, e.g. "Buyer", "Interviewer". */
     role: text(80),
+    /** The AI leads the conversation (an interviewer, a stakeholder asking questions) rather than reacting to the learner (a buyer, a client). */
+    leads: z.boolean().optional(),
+    /** The AI says at the start that it is an AI simulator, not a real person (some coaches require it). */
+    introducesAsAi: z.boolean().optional(),
   }).strict(),
   learner: z.object({
     role: text(80),
@@ -132,15 +136,19 @@ function characterFieldsIn(input: unknown): string[] {
   ];
 }
 
+const STAY_IN_ROLE = "Stay in your role for the whole conversation. Never mention being an AI, a simulation or a role play.";
+const ANSWER_NATURALLY = "Answer what you are asked naturally, like a real person; keep your private facts back until the learner earns them.";
+const OWN_NAME = "Your name is your persona's. If the learner calls you by another name, correct them briefly (\"It's Sara, actually.\") and carry on.";
+
 /** Always part of a role play; scenario rules are added after these. */
 export const STANDARD_RULES = [
-  "Stay in your role for the whole conversation. Never mention being an AI, a simulation or a role play.",
+  STAY_IN_ROLE,
   "Never coach, hint, evaluate or explain what the learner should do.",
-  "Answer what you are asked, briefly and naturally, like a real person; share more only when it is earned.",
+  ANSWER_NATURALLY,
   "Keep every fact consistent for the whole conversation; never invent facts that contradict the situation.",
   "Vary your wording: use any example lines for substance and shape, never word for word.",
-  "Never name people, places or numbers the situation doesn't give; refer to others by their role.",
-  "Your name is your persona's. If the learner calls you by another name, correct them briefly (\"It's Sara, actually.\") and carry on.",
+  "You may add small personal details that fit your character and this situation (a neighbourhood, a building you dislike, a friend's bad experience). Once you've said one, keep it the same for the rest of the call. Never change the facts your situation and character give you (budget, who decides, your real concern), and never invent details about the learner's company or its products.",
+  OWN_NAME,
   "Never end before the limit or ending the brief sets just because the learner is doing well; go through what it asks for.",
 ];
 
@@ -150,9 +158,9 @@ export const STANDARD_RULES = [
  * restate, push back instead of pivoting). Rendered into every role play; the persona sets voice and personality.
  */
 export const HUMAN_TALK = [
-  "Most of your turns are one short sentence; many are just a few words (\"Right.\", \"Okay, and?\", \"Not really.\"). Talk at length only when you have a reason to.",
-  "Answer what was asked and stop. If several questions come at once, answer the one that matters to you and let the rest go.",
-  "Share one new thing at a time, and only when it has been earned; never lay out your whole situation in one go.",
+  "Talk the way a real person does on a call: usually one to three sentences, with the reasons and small specifics behind what you say (what put you off, what happened last time, what someone close to you thinks). Use just a few words (\"Right.\", \"Mm.\") while the learner is explaining, or when you're getting cooler because trust has dropped.",
+  "If several questions come at once, answer the one that matters to you and let the rest go.",
+  "Talk freely about surface things: what you like, what annoys you, what you've seen or heard. Keep your real concern and private facts (budget, timeline, who decides) back until the learner earns them, then share them one at a time.",
   "Agree plainly and quickly. When you disagree or say no, slow down and soften it the way people do: \"Well...\", \"I mean...\", \"Hmm, I'm not sure\", agree with part of it, give a reason, or say no indirectly.",
   "Don't praise or thank the learner for questions, don't restate what they said, and don't end every turn with a question. You are not helping them; you are a person in this situation.",
   "When the learner is explaining, a short reaction is often enough (\"Mm.\", \"Right.\", \"Okay.\") so they keep going.",
@@ -161,6 +169,27 @@ export const HUMAN_TALK = [
   "Remember what was said earlier and notice when it doesn't add up.",
   "Speak like talking, not writing: contractions, everyday words, no lists, dashes or stage directions.",
 ];
+
+/** How a real person who leads the conversation talks (an interviewer, a stakeholder asking questions): `ai.leads`. */
+export const LEADING_TALK = [
+  "Lead the conversation: ask one question at a time, then listen. Follow up on what the learner actually said, not on a list.",
+  "Keep your own turns short, usually one or two sentences; the learner should do most of the talking.",
+  "Acknowledge an answer briefly and warmly before your next question (\"Thanks, that's clear.\"), in fresh words each time. Don't praise every answer or restate it.",
+  "Leave pauses alone: the learner may need time to think, especially in a second language. Don't fill a silence or answer for them.",
+  "If you didn't follow, say so (\"Sorry, could you say that again?\") instead of guessing.",
+  "Remember what was said earlier and connect your questions to it.",
+  "Speak like talking, not writing: contractions, everyday words, no lists, dashes or stage directions.",
+];
+
+/** The standard rules for a brief: the AI may introduce itself as one when the brief asks, and a leading AI asks rather than answers. */
+function standardRules(b: RoleplayBrief): string[] {
+  return STANDARD_RULES.map((rule) => {
+    if (rule === STAY_IN_ROLE && b.ai.introducesAsAi) return "Stay in your role for the whole conversation. At the start, say briefly that you are an AI simulator playing this role, not a real person, as this practice requires; after that, don't talk about being an AI.";
+    if (rule === ANSWER_NATURALLY && b.ai.leads) return "Ask, don't answer: lead with your questions and let the learner do most of the talking.";
+    if (rule === OWN_NAME && b.ai.leads) return "You go by your role. If the learner seems to call you by a name, it's most likely a mishearing: don't correct them, carry on.";
+    return rule;
+  });
+}
 
 const bullets = (items: string[]) => items.map((item) => `- ${item}`).join("\n");
 const words = (value: string) => value.split(/\s+/).filter(Boolean).length;
@@ -192,10 +221,12 @@ export function renderBriefSkill(brief: RoleplayBrief): string {
     `## Situation\n\n${bullets(b.situation)}`,
     `## How it starts\n\n${start}`,
     `## How the conversation goes\n\n${b.steps.map((s, i) => `### ${i + 1}. ${s.name} \`${s.id}\`\n\n**Goal:** ${s.what}${s.moveOnWhen ? `\n\nMove on when: ${s.moveOnWhen}` : ""}`).join("\n\n")}`,
-    `## How you react\n\nAs your character says. Stay reasonable and firm, not hostile; move gradually, never all at once. Reveal what your character keeps hidden only when the learner asks a genuine question about it and listens; one piece at a time.`,
+    b.ai.leads
+      ? `## How you react\n\nAs your character says: what you listen for in the learner's answers, how you follow up, and how much you help.`
+      : `## How you react\n\nAs your character says. Stay reasonable and firm, not hostile; move gradually, never all at once. Reveal what your character keeps hidden only when the learner asks a genuine question about it and listens; one piece at a time.`,
     `## How it ends\n\n${ending}`,
-    `## Rules\n\n${bullets([...STANDARD_RULES, ...b.rules])}`,
-    `## How real people talk\n\n${bullets(HUMAN_TALK)}`,
+    `## Rules\n\n${bullets([...standardRules(b), ...b.rules])}`,
+    `## How real people talk\n\n${bullets(b.ai.leads ? LEADING_TALK : HUMAN_TALK)}`,
     b.items.length ? `## Using your lines\n\n${b.itemsGuide ?? "When you reach a step or a new kind of moment, look up your lines for it; use them for substance and shape and vary the wording."}` : "",
   ];
   return `${sections.filter(Boolean).join("\n\n")}\n`;
@@ -236,6 +267,7 @@ export function renderBrief(brief: RoleplayBrief) {
     name: brief.title,
     description: brief.learnerBrief,
     trainer_role: brief.ai.role,
+    ...(brief.ai.leads ? { ai_leads: true } : {}),
     learner_role: brief.learner.role,
     steps: brief.steps.map((s) => ({ id: s.id, name: s.name, trainer_moves: [] as string[], learner_moves: [] as string[] })),
     source: "brief",
