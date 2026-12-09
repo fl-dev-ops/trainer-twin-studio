@@ -112,6 +112,17 @@ export function isAllSkillsTwin(kind: AgentKind | null | undefined, agentData: R
   return (kind === "TWIN" && agentData?.source === "twin") || kind === "BOT";
 }
 
+/**
+ * The main twin's own name, when the trainer gave it one ("Johnny" for Daniele's twin), so it introduces itself by it.
+ * None for the default "<persona>'s twin", for skill twins (named after their topic) and for bots.
+ */
+export function customTwinName(kind: AgentKind | null | undefined, agentData: Record<string, unknown> | null | undefined, personaName: string | undefined) {
+  if (kind !== "TWIN" || agentData?.source !== "twin") return undefined;
+  const name = typeof agentData.name === "string" ? agentData.name.trim() : "";
+  if (!name || /['’]s twin$/i.test(name) || (personaName && name.toLowerCase() === personaName.trim().toLowerCase())) return undefined;
+  return name;
+}
+
 /** The eve skill name for a playbook: letters, digits, `-` and `_`, starting with a letter, at most 64 chars. */
 export function playbookSkillName(playbook: Pick<TwinPlaybook, "id" | "slug">) {
   const base = (playbook.id || playbook.slug).replace(/[^A-Za-z0-9_-]/g, "-").replace(/^[^A-Za-z]+/, "");
@@ -138,7 +149,7 @@ export type SessionSpecs = {
    * playbook in the prompt and each turn's lines before the learner's message; otherwise the model loads playbooks as
    * skills and searches lines itself.
    */
-  twin?: { playbooks: TwinPlaybook[]; inline: TwinPlaybook[] | null };
+  twin?: { playbooks: TwinPlaybook[]; inline: TwinPlaybook[] | null; name?: string };
   /** Twin sessions only: the trainer is calibrating the twin (web keeps a TwinCalibration row). */
   calibration?: boolean;
   /** Set for client role plays (kind ROLEPLAY with a SKILL.md): the AI plays the client. */
@@ -268,7 +279,10 @@ export async function loadSessionContext(
     roleplay,
     tools: anonymous ? NO_TOOLS : toolSettings(result.agent?.data),
     call: anonymous ? NO_CALL_SETTINGS : callSettings(result.agent?.data),
-    twin: twinPlaybooks ? { playbooks: twinPlaybooks, inline: inlineTwinPlaybooks(twinPlaybooks) } : undefined,
+    twin: twinPlaybooks ? {
+      playbooks: twinPlaybooks, inline: inlineTwinPlaybooks(twinPlaybooks),
+      name: customTwinName(result.agent?.kind, result.agent?.data as Record<string, unknown> | undefined, personaData.name),
+    } : undefined,
     calibration,
     agentName: agentData.name ?? result.agent?.slug ?? agentSlug ?? "Training Session",
     agentSlug: result.agent?.slug ?? agentSlug ?? "session",
@@ -437,7 +451,11 @@ export function formatTwinSession(
     : `- None yet. To any request for advice, say exactly: "${decline}"`;
   // How the twin reaches its playbooks: a small twin has them all below, a larger one loads them as eve skills.
   const access = fillTemplate(inline ? TWIN_PLAYBOOKS_INLINE_PROMPT : TWIN_PLAYBOOKS_SKILLS_PROMPT, { TRAINER: who });
-  const contract = fillTemplate(TWIN_PROMPT, { TRAINER: who, DECLINE: decline, PLAYBOOK_ACCESS: access });
+  // A twin with its own name ("Johnny") introduces itself by it; it still advises with the trainer's judgment.
+  const ownName = twin.name
+    ? `\n\nYour name is ${twin.name}: you are ${who}'s AI twin, called ${twin.name}. Whenever you introduce yourself or are asked who you are, say "I'm ${twin.name}", never that you are ${who} or ${who}'s twin. In your opening greeting, introduce yourself as ${twin.name}.`
+    : "";
+  const contract = fillTemplate(TWIN_PROMPT, { TRAINER: who, DECLINE: decline, PLAYBOOK_ACCESS: access, TWIN_NAME: ownName });
   const calibration = specs.calibration ? `\n\n${fillTemplate(TWIN_CALIBRATION_PROMPT, { TRAINER: who })}` : "";
   const workspace = [
     specs.call ? formatCallBlock(specs.call, specs.tools ?? NO_TOOLS, { attached: specs.documents.length, knowledgeSwitch: false }) : "",
