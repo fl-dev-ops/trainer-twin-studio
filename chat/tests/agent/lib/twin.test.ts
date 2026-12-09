@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { formatSessionSpec, isAllSkillsTwin, playbookSkillNames, twinDeclineLine, type SessionSpecs, type TwinPlaybook } from "../../../agent/lib/brain";
+import { customTwinName, formatSessionSpec, isAllSkillsTwin, playbookSkillNames, twinDeclineLine, type SessionSpecs, type TwinPlaybook } from "../../../agent/lib/brain";
 
 const playbook = (id: string, name: string): TwinPlaybook => ({ slug: `acme-${id}`, id, name, description: `${name} desc`, steps: [], skill: `# ${name}` });
 
@@ -31,10 +31,38 @@ describe("twin", () => {
     assert.ok(prompt.includes("There is no agenda, question quota or evidence grading."));
     assert.ok(prompt.includes("Do not call search_knowledge"));
     assert.ok(prompt.includes("comes to you with a real situation"));
-    assert.ok(prompt.includes("the exact words to say to their client"));
+    assert.ok(prompt.includes("the exact words to say to the person they are dealing with"));
+    assert.ok(!/their client right now|mid-deal/.test(prompt), "no sales-only wording");
     assert.ok(prompt.includes("Do not offer practice or a role play"));
     assert.ok(!prompt.includes("Off-plan coaching desc"), "descriptions come from eve's skill announcement");
     assert.ok(!prompt.includes("INTERVIEW SETTINGS"));
+  });
+});
+
+describe("a twin with its own name", () => {
+  test("only the main twin, and only a name the trainer chose", () => {
+    const main = (name: string) => ({ source: "twin", name });
+    assert.equal(customTwinName("TWIN", main("Johnny"), "Daniele Ponzo"), "Johnny");
+    assert.equal(customTwinName("TWIN", main("Olga Sinenko's twin"), "Olga Sinenko"), undefined); // the default name
+    assert.equal(customTwinName("TWIN", main("Olga’s twin"), "Olga"), undefined);
+    assert.equal(customTwinName("TWIN", main("Daniele Ponzo"), "Daniele Ponzo"), undefined);
+    assert.equal(customTwinName("TWIN", { source: "twin-creator", name: "Clear messages" }, "Daniele Ponzo"), undefined); // a skill twin
+    assert.equal(customTwinName("BOT", main("Home assistant"), "Daniele Ponzo"), undefined);
+    assert.equal(customTwinName("TWIN", { source: "twin" }, "Daniele Ponzo"), undefined);
+  });
+
+  test("it introduces itself by its name and still advises as the trainer", () => {
+    const specs = {
+      agentName: "Johnny", agentSlug: "danielle-johnny-twin", objective: "Coach", personaName: "Daniele Ponzo", personaSlug: "johnny",
+      mode: "voice", documents: [], phases: [], twin: { playbooks: [playbook("clear", "Clear messages")], inline: null, name: "Johnny" },
+    } as unknown as SessionSpecs;
+    const prompt = formatSessionSpec(specs);
+    assert.ok(prompt.includes("You are Daniele Ponzo's twin"));
+    assert.ok(prompt.includes(`say "I'm Johnny"`));
+    assert.ok(prompt.includes("In your opening greeting, introduce yourself as Johnny."));
+    assert.ok(prompt.includes("please ask the real Daniele."));
+    const unnamed = formatSessionSpec({ ...specs, twin: { ...specs.twin!, name: undefined } } as SessionSpecs);
+    assert.ok(!unnamed.includes("Your name is"));
   });
 });
 
