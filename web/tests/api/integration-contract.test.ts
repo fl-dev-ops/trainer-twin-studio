@@ -22,11 +22,15 @@ function files(directory: string): string[] {
   });
 }
 
-test("OpenAPI covers every public v1 resource method, excluding the separate model-call transport", () => {
+/** Live, but not published yet: the demo site starts and ends role-play calls with these (keep them out of docs/). */
+const UNDOCUMENTED = ["POST /sessions", "POST /sessions/{id}/end"];
+
+test("OpenAPI covers every public v1 resource method, excluding the separate model-call transport and undocumented calls", () => {
   const routes = join(root, "web/app/api/v1");
   const actual = files(routes).filter((file) => !relative(routes, file).startsWith("chat/"))
     .flatMap((file) => [...readFileSync(file, "utf8").matchAll(/export\s+(?:const|async\s+function)\s+(GET|POST|PATCH|DELETE|PUT)\b/g)]
-      .map((match) => `${match[1]} /${normalized(relative(routes, file).replace(/\/route\.ts$/, ""))}`));
+      .map((match) => `${match[1]} /${normalized(relative(routes, file).replace(/\/route\.ts$/, ""))}`))
+    .filter((operation) => !UNDOCUMENTED.includes(operation));
   expect(operations.map(({ method, path }) => `${method} ${normalized(path)}`).sort()).toEqual(actual.sort());
 });
 

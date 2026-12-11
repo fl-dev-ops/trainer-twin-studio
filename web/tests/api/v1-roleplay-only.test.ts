@@ -1,7 +1,7 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 
 // The public API (/api/v1) serves role plays only: twins are not listed and their sessions are not visible (a twin
-// answers exactly like an unknown scenario or session). Sessions are read-only: no POST, no DELETE.
+// answers exactly like an unknown scenario or session). A role-play call can be started (POST, undocumented); no DELETE.
 
 type Where = Record<string, unknown>;
 const seen: Record<string, Where[]> = {};
@@ -36,6 +36,14 @@ mock.module("@/lib/db", () => ({
     },
   },
 }));
+const starts: Record<string, unknown>[] = [];
+mock.module("@/lib/run-session-start", () => ({
+  runSessionStart: async (input: Record<string, unknown>) => (starts.push(input), {
+    ok: true, session: { id: "s-new", agentSlug: "acme-rp", status: "active", secondsLeft: 1800, agentToken: "secret" },
+    participantToken: "lk-token", room: "s-new",
+  }),
+}));
+mock.module("@/lib/persona-media", () => ({ sessionPersonaView: async () => null }));
 const { GET: listScenarios } = await import("@/app/api/v1/scenarios/route");
 const { GET: getScenario } = await import("@/app/api/v1/scenarios/[slug]/route");
 const sessionsRoute: Record<string, unknown> = await import("@/app/api/v1/sessions/route");
@@ -52,6 +60,7 @@ const call = (url: string, method = "GET", body?: unknown) =>
 
 beforeEach(() => {
   for (const key of Object.keys(seen)) delete seen[key];
+  starts.length = 0;
 });
 
 test("GET /scenarios lists and counts role plays only", async () => {
@@ -79,8 +88,24 @@ test("GET /sessions/:id answers 404 for a twin session", async () => {
   expect(seen["session.findFirst"]?.[0]).toMatchObject({ agent: { kind: "ROLEPLAY" } });
 });
 
-test("sessions are read-only: there is no start (POST) or delete (DELETE) endpoint", () => {
+test("POST /sessions answers 404 for a twin and starts nothing", async () => {
+  const startSession = sessionsRoute.POST as (request: Request) => Promise<Response>;
+  expect((await startSession(call("/sessions", "POST", { scenario: "acme-twin" }))).status).toBe(404);
+  expect(starts).toEqual([]);
+});
+
+test("POST /sessions starts a role play as the key's trainer and never returns the agent's token", async () => {
+  const startSession = sessionsRoute.POST as (request: Request) => Promise<Response>;
+  const response = await startSession(call("/sessions", "POST", { scenario: "acme-rp", name: "Visitor" }));
+  expect(response.status).toBe(201);
+  expect(starts).toEqual([expect.objectContaining({ orgId: "org1", userId: "t1", agentSlug: "acme-rp", userName: "Visitor", mode: "voice" })]);
+  const body = await response.json();
+  expect(body).toMatchObject({ roomName: "s-new", participantToken: "lk-token", participantName: "Visitor", session: { id: "s-new" } });
+  expect(JSON.stringify(body)).not.toContain("secret");
+});
+
+test("no session delete (DELETE) endpoint", () => {
   // Next.js answers 405 Method Not Allowed for a method a route does not export.
-  expect(Object.keys(sessionsRoute).filter((key) => /^(GET|POST|PUT|PATCH|DELETE)$/.test(key))).toEqual(["GET"]);
+  expect(Object.keys(sessionsRoute).filter((key) => /^(GET|POST|PUT|PATCH|DELETE)$/.test(key))).toEqual(["GET", "POST"]);
   expect(Object.keys(sessionRoute).filter((key) => /^(GET|POST|PUT|PATCH|DELETE)$/.test(key))).toEqual(["GET"]);
 });

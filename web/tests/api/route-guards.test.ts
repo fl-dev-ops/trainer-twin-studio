@@ -154,6 +154,8 @@ const classification: Record<string, Guard> = {
   "GET v1/scenarios": "api_key",
   "GET v1/sessions/[id]": "api_key",
   "GET v1/sessions": "api_key",
+  "POST v1/sessions": "api_key",
+  "POST v1/sessions/[id]/end": "api_key",
   "DELETE v1/users/[id]": "api_key",
   "GET v1/users/[id]": "api_key",
   "PATCH v1/users/[id]": "api_key",

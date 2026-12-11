@@ -110,7 +110,7 @@ test("a coded API refusal satisfies the published OpenAPI Error required/propert
 test("every v1 resource method exports apiRoute(handleX), except the model-call route", () => {
   const root = join(import.meta.dir, "../../app/api/v1");
   const routes = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? routes(join(dir, entry.name)) : entry.name === "route.ts" ? [join(dir, entry.name)] : []);
-  const resources = routes(root).filter((file) => !file.includes("/chat/")); expect(resources).toHaveLength(10);
+  const resources = routes(root).filter((file) => !file.includes("/chat/")); expect(resources).toHaveLength(11);
   for (const file of resources) {
     const source = readFileSync(file, "utf8");
     const methods = [...source.matchAll(/export const (GET|POST|PATCH|DELETE) = (.+);/g)]; expect(methods.length).toBeGreaterThan(0);
