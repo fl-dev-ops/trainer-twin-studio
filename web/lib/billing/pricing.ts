@@ -1,16 +1,19 @@
 import type { TaxLine } from "@/lib/billing/details";
+import { DEFAULT_CURRENCY, PACK_PRICES } from "@/lib/billing/currency";
 
 /**
- * Minute pack prices (specs/billing.md rule 4), tax included, in USD cents. Plan prices live in Meteroid (each org's own plan). Meteroid's top-ups (minute packs) are
+ * Minute pack prices (specs/billing.md rule 4), tax included, in each billing currency's smallest unit (cents, paise;
+ * lib/billing/currency.ts). Plan prices live in Meteroid (each org's own plan). Meteroid's top-ups (minute packs) are
  * priced before tax, so a pack's price is turned into a net unit price that lands exactly on the gross total.
  */
 
 export const PACK_CREDITS = 100;
-export const PACK_CENTS = 2_500;
+/** The USD pack price (setup scripts); every currency's is in PACK_PRICES. */
+export const PACK_CENTS = PACK_PRICES.USD;
 export const MAX_PACKS = 10;
 /** Credits from a pack expire this long after the pack's invoice is issued. */
 export const PACK_VALID_DAYS = 365;
-export const CURRENCY = "USD";
+export const CURRENCY = DEFAULT_CURRENCY;
 
 /** Meteroid rounds each tax half away from zero, on its own (one line, one tax each). */
 const taxOn = (netCents: number, bp: number) => Math.floor((netCents * bp + 5_000) / 10_000);
@@ -20,15 +23,17 @@ export function totalWithTax(netCents: number, taxes: TaxLine[]) {
 }
 
 /**
- * The before-tax price of `packs` minute packs so the invoice comes to $25 × packs with these taxes: the net amount in
- * cents, and the unit price per credit Meteroid is given (8 decimals; credits × unit price rounds back to the net).
- * CGST and SGST are rounded on their own, so some totals can't be reached exactly: then the closest one below (1 cent
- * less, never more).
+ * The before-tax price of `packs` minute packs so the invoice comes to the pack price × packs with these taxes, in
+ * `currency` ($25 or ₹2,500 a pack): the net amount in its smallest unit, and the unit price per credit Meteroid is
+ * given (8 decimals; credits × unit price rounds back to the net). CGST and SGST are rounded on their own, so some
+ * totals can't be reached exactly: then the closest one below (1 cent / paisa less, never more).
  */
-export function packPrice(packs: number, taxes: TaxLine[]) {
+export function packPrice(packs: number, taxes: TaxLine[], currency: string = DEFAULT_CURRENCY) {
   if (!Number.isInteger(packs) || packs < 1 || packs > MAX_PACKS) throw new Error(`Buy 1 to ${MAX_PACKS} packs`);
+  const pack = PACK_PRICES[currency];
+  if (!pack) throw new Error(`No minute pack price in ${currency}`);
   const credits = packs * PACK_CREDITS;
-  const priceCents = packs * PACK_CENTS;
+  const priceCents = packs * pack;
   const rate = taxes.reduce((sum, tax) => sum + tax.bp, 0);
   const guess = Math.floor((priceCents * 10_000) / (10_000 + rate));
   let best: { netCents: number; grossCents: number } | null = null;
