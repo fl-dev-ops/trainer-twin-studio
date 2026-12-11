@@ -6,7 +6,7 @@ info:
     Organization API for learners, credits, role-play assignments, and practice results.
     One credit is one minute. Usage can leave a fractional minute.
     Product names and JSON names differ where an older field was kept: a role play is listed at /scenarios, assigned as scenario, and stored on a session as agentSlug. A learner is listed at /users and always has role member.
-    Twins are not included. Role-play, persona, and voice authoring stays in the dashboard. This API does not start calls or buy credits.
+    Twins and website bots are not included. Role-play, persona, and voice authoring stays in the dashboard. This API does not start calls or buy credits.
 servers:
   - url: https://dash.trainertwin.com/api/v1
     description: Production
@@ -30,7 +30,7 @@ paths:
       operationId: listScenarios
       tags: [Role plays]
       summary: List role plays
-      description: Lists published role plays in dashboard order (`order` ascending, then newest). The path is /scenarios. Archived role plays and twins are omitted. Private role plays in this organization are included.
+      description: Lists published role plays in dashboard order (`order` ascending, then newest). The path is /scenarios. Archived role plays, twins, and bots are omitted. Private role plays in this organization are included.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
@@ -66,7 +66,7 @@ paths:
       operationId: getScenario
       tags: [Role plays]
       summary: Get a role play
-      description: Returns one published role play, including dashboard configuration in data. data is display content and may gain fields. An archived role play, a twin, or an unknown slug is 404.
+      description: Returns one published role play, including dashboard configuration in data. data is display content and may gain fields. An archived role play, a twin or bot, or an unknown slug is 404.
       responses:
         '200':
           description: Scenario details.
@@ -492,7 +492,7 @@ paths:
       operationId: listSessions
       tags: [Sessions]
       summary: List sessions
-      description: Lists this organization's role-play sessions, including trainer previews and disabled learners' history. Deleted sessions and twin calls are excluded. Filter scenario is the role-play slug and matches agentSlug. Results are newest first, then by ID. Date filters use startedAt, so unstarted calls are excluded, and from must not be later than to. Use the detail route for transcript, report, and evidence.
+      description: Lists this organization's role-play sessions, including trainer previews and disabled learners' history. Deleted sessions and twin and bot calls are excluded. Filter scenario is the role-play slug and matches agentSlug. Results are newest first, then by ID. Date filters use startedAt, so unstarted calls are excluded, and from must not be later than to. Use the detail route for transcript, report, and evidence.
       parameters:
         - name: status
           in: query
@@ -537,7 +537,7 @@ paths:
       operationId: getSession
       tags: [Sessions]
       summary: Get a session
-      description: Returns the session, including agentSlug (the role-play slug), pinned persona identifiers, stored transcript, report, reportStatus, evidence, and recording URLs valid for one hour. This read does not generate a report. Deleted, foreign, and twin sessions return 404.
+      description: Returns the session, including agentSlug (the role-play slug), pinned persona identifiers, stored transcript, report, reportStatus, evidence, and recording URLs valid for one hour. This read does not generate a report. Deleted, foreign, twin, and bot sessions return 404.
       responses:
         '200':
           description: Session details.
@@ -1039,9 +1039,9 @@ components:
         data:
           type: object
           additionalProperties: true
-          description: Role-play configuration from the dashboard (objective, difficulty, persona hints). Opaque display data, not a stable contract.
+          description: Role-play settings from the dashboard (what the learner can share or upload, call length). Not the script or personas. Opaque, not a stable contract.
           example:
-            objective: Assess the candidate's React fundamentals under interview pressure.
+            source: roleplay-skill
     AssignmentTarget:
       type: object
       additionalProperties: false
@@ -1177,7 +1177,7 @@ components:
           example: user_123
         personaSlug:
           type: string
-          description: Persona identifier pinned to this session. Not a writable API resource.
+          description: Persona that played this session. A role play with several personas picks one per session. Not a writable API resource.
         personaVersion:
           type: integer
           description: Persona version pinned when the session was created.

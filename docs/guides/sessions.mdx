@@ -7,7 +7,7 @@ A **session** is one practice call. The same assignment can have many sessions. 
 
 Permission: `sessions:read`.
 
-The list includes learner calls and trainer previews of role plays, including history for a learner you later disabled. It omits deleted sessions and every twin call. A twin session ID is `404`, the same as an unknown ID.
+The list includes learner calls and trainer previews of role plays, including history for a learner you later disabled. It omits deleted sessions and every twin and bot call. A twin or bot session ID is `404`, the same as an unknown ID.
 
 ## Fields that keep older names
 
@@ -15,7 +15,7 @@ The list includes learner calls and trainer previews of role plays, including hi
 | --- | --- |
 | `agentSlug` | Role-play slug. Same value as `scenario` in filters and assignments. |
 | `agentVersion` | Role-play version pinned when the call was created. |
-| `personaSlug` | Persona identifier pinned to the call. |
+| `personaSlug` | Persona that played this call. A role play with several personas picks one per session, so this can differ between sessions of the same role play. |
 | `personaVersion` | Persona version pinned to the call. |
 | `scenario` query parameter | Filter by role-play slug. It matches `agentSlug`. |
 | `chargesOrg` | True when this trainer call is billed to the organization balance. False does not prove the caller was a learner; an unbilled trainer preview is also false. |
@@ -79,7 +79,7 @@ Results are newest `createdAt` first, then by ID. The list has no transcript, re
 | `failed` | Start or runtime failed. Not counted in an assignment's `practiceCount`. |
 | `revoked` | Stopped from the dashboard. |
 
-A learner needs at least 5 credits to start. The call ends when their credits run out. Trainer voice previews spend the organization balance and are capped at 30 minutes. This API does not start, end, or extend a call.
+A learner needs at least 5 credits to start. The call ends when their credits run out, or at the role play's call length if one is set. Trainer voice previews spend the organization balance and are capped at 30 minutes. This API does not start, end, or extend a call.
 
 ## Read the result
 
@@ -97,7 +97,9 @@ The detail adds:
 | `reportStatus` | `none`, `generating`, `completed`, `failed`, or null. This read does not generate a report. A completed call can still be waiting. |
 | `evidence` | Stored evidence, or null. Opaque. |
 | `audioUrl` | Download URL for the audio recording, valid for one hour, or null. |
-| `videoUrl` | Download URL for the video recording, valid for one hour, or null. |
+| `videoUrl` | Download URL for the video recording, valid for one hour, or null. Role plays share the learner's screen by default, so most role-play calls have one. |
+
+The learner can also open their own report in TrainerTwin, and receives it by email when the role play has **Email the report to the learner** turned on.
 
 Request the session again when a URL expires. Do not store the URL as a permanent file location.
 

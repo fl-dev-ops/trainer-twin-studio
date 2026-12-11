@@ -7,7 +7,7 @@ A **role play** is the practice a learner can be assigned. This API can list and
 
 The path is `/scenarios`, and the assignment field is `scenario`, because older integrations use those names. The value you store is the role play's `slug`.
 
-Twins are not listed. An archived role play is not listed and returns `404`. A private role play is included when it belongs to this organization and is not archived. `visibility` describes the dashboard setting; it does not hide the role play from this API key.
+Twins and bots are not listed. An archived role play is not listed and returns `404`. A private role play is included when it belongs to this organization and is not archived. `visibility` describes the dashboard setting; it does not hide the role play from this API key.
 
 Permission: `scenarios:read`.
 
@@ -40,6 +40,8 @@ curl "https://dash.trainertwin.com/api/v1/scenarios?limit=50" \
 
 Order matches the dashboard: `order` ascending, then newest first. `assignmentCount` counts open assignments (`pending` and historical `used`). Cancelled and expired assignments are not counted. `version` increases when the role play is saved in the dashboard. A call keeps the version it started with; read that from the session, not from this list.
 
+A role play can have several personas. Each session plays one of them, picked when the call starts, so two sessions of the same role play can show a different `personaSlug`.
+
 ## Read one role play
 
 ```bash
@@ -47,7 +49,7 @@ curl "https://dash.trainertwin.com/api/v1/scenarios/react-mock-interview" \
   --header "x-api-key: $TRAINERTWIN_API_KEY"
 ```
 
-`200` adds `data`, the dashboard configuration. It can contain an objective, difficulty, and persona hints. Treat `data` as display content. Its fields can change and are not a stable contract for running the call.
+`200` adds `data`, the role play's dashboard settings, such as what the learner can share or upload and the call length. It does not include the script or the personas. Treat `data` as opaque. Its fields can change and are not a stable contract.
 
 ```json
 {
@@ -61,13 +63,13 @@ curl "https://dash.trainertwin.com/api/v1/scenarios/react-mock-interview" \
     "createdAt": "2026-08-01T10:00:00.000Z",
     "updatedAt": "2026-08-30T14:20:00.000Z",
     "data": {
-      "objective": "Assess React fundamentals under interview pressure."
+      "source": "roleplay-skill"
     }
   }
 }
 ```
 
-An unknown slug, a twin slug, or an archived role play is `404` `not_found`.
+An unknown slug, a twin or bot slug, or an archived role play is `404` `not_found`.
 
 ## Use the slug
 

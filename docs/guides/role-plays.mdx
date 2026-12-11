@@ -69,6 +69,7 @@ GET  /sessions/{id}             →    transcript, report, recordings
 - At zero, the call ends. They cannot start another until they receive more credits.
 - A learner has one live call at a time in your organization. Starting another ends the open one.
 - Trainer previews spend the organization balance and last at most 30 minutes. Learner calls are not under that 30-minute cap.
+- A role play can have its own call length, set in the dashboard. The call ends at that point even if the learner has credits left.
 
 `GET /users/{id}/credits` is the learner balance. `POST /users/{id}/credits` adds more and requires an `Idempotency-Key`. See [Credits](/guides/credits).
 
@@ -80,12 +81,14 @@ GET  /sessions/{id}             →    transcript, report, recordings
 | `POST /assignments` when a link is created or reopened | The role play, their credit balance, the sign-in email, and `practiceUrl`. A new learner is told they were added in this same email. |
 | `PATCH /assignments/{id}` when the destination changes | The same role-play email to the destination learner |
 | `POST /users/{id}/credits` when the grant is new | Credits added and the balance. No practice link. |
+| No request: a call's report is ready | Only when the role play has **Email the report to the learner** turned on in the dashboard (off by default). The summary, score, rubric, and goals, with a link to the full report in TrainerTwin. |
 
 `emailSent: false` means this request did not get a notification accepted. The learner, assignment, or grant is still saved. A retry of an unchanged assignment or credit grant does not send a second email.
 
 ## Not in this API
 
 - Creating or editing role plays, personas, and voices.
+- Choosing which persona plays a session. TrainerTwin picks one when the call starts.
 - Buying organization credits or changing the plan.
 - Starting, ending, or joining the call.
-- Twins.
+- Twins and website bots.

@@ -13,9 +13,10 @@ Use these names in your integration. The JSON field is sometimes an older name t
 | The person who practices | Learner | Path `/users`. `id` is the account ID. `memberId` is that person's membership in your organization. `role` is always `"member"`. |
 | Practice time | Credits | One credit is one minute. Grant body field `minutes`. Credit reads use `balanceMinutes`. Learner reads also include `creditsGiven` and `creditsLeft`. |
 | The personal practice link | Practice link | `practiceUrl`, shaped `https://{org}.trainertwin.com/s/{code}` |
-| The character in the role play | Persona | Session fields `personaSlug` and `personaVersion`. Configured in the dashboard, not by this API. |
+| The character in the role play | Persona | Session fields `personaSlug` and `personaVersion`. A role play can have several personas; each session plays one, picked when the call starts. Configured in the dashboard, not by this API. |
 | An admin or team member | Trainer | Not returned by learner endpoints. Their role-play preview calls can appear in session lists. |
 | The trainer's own AI twin | Twin | Not part of this API. Twin calls are omitted from session reads. |
+| A voice agent on a website, for visitors who are not signed in | Bot | Not part of this API. Bot calls are omitted from session reads. |
 
 Do not build on the words **agent**, **invitation**, or **scenario** except as the JSON fields above. `invitations` is always an empty array, kept so older clients do not break. `agentSlug` is not a second kind of resource; it is the role-play slug pinned to that call.
 

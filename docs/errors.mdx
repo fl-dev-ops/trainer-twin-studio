@@ -19,7 +19,7 @@ Every error is JSON with a message and a stable `code`. Branch on `code`, not on
 | `400` | Body, header, or query is invalid | Fix the request. Do not reuse a credit key for a different grant. |
 | `401` | Key missing, invalid, expired, or revoked | Replace the key |
 | `403` | Key permission, key owner, paused organization, or a closed assignment move | Read `code` before retrying |
-| `404` | That ID is unknown in this organization, or it is a trainer, disabled learner, twin, or archived role play | Check the ID. Do not treat this as an empty list. |
+| `404` | That ID is unknown in this organization, or it is a trainer, disabled learner, twin, bot, or archived role play | Check the ID. Do not treat this as an empty list. |
 | `409` | The current state conflicts with the request | Change the request, or reuse the original credit key only when the body is unchanged |
 | `429` | Rate limit | Wait `Retry-After` seconds, then send the same request |
 | `500` | TrainerTwin did not finish | Retry the same request. For a grant, reuse the `Idempotency-Key`. For a disable that returns `calls_not_ended`, send `DELETE` again. |

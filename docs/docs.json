@@ -4,9 +4,9 @@
   "name": "TrainerTwin API",
   "description": "Add learners, assign published role plays, manage credits, and read practice results.",
   "colors": {
-    "primary": "#4648D4",
-    "light": "#6B6DDF",
-    "dark": "#7072E0"
+    "primary": "#B83E00",
+    "light": "#FF5A00",
+    "dark": "#B83E00"
   },
   "logo": {
     "light": "/logo/mark.svg",
