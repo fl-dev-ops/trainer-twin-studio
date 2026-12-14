@@ -110,9 +110,8 @@ Data packets are JSON, sent reliably. Types are our own; LiveKit is only the pip
 
 - `agents.AgentServer` registers under `AGENT_NAME`. Web dispatches that name to a room, and LiveKit starts a job.
 - The framework gives us one process per call, warm idle processes, load limits, draining and shutdown callbacks.
-- Production runs on LiveKit Cloud: `agent/livekit.toml`, and `lk agent deploy` in the November release runbook (on
-  `feat/public-twin-voice`). `plans/phase1-release.md` says Dokploy, and `agent/stack.yml` is a Swarm setup.
-  **To confirm:** which of these is live.
+- It runs on LiveKit Cloud: `agent/livekit.toml`, and `lk agent deploy` in the November release runbook (on
+  `feat/public-twin-voice`). It also runs on Dokploy (`plans/phase1-release.md`; confirmed by Surya, 2026-12-14).
 
 ## D. Browser
 
@@ -162,10 +161,17 @@ Silero and Smart Turn v3, Sarvam or AssemblyAI STT, Sarvam TTS, and an audio-onl
 
 The commit does not say why we moved. **To answer before comparing:** what was wrong with it then?
 
-## To confirm before step 2
+## Decisions and open points
 
-1. Why did we leave Pipecat in September?
-2. What should get better: latency, turn-taking, cost, control, or fewer vendors? This decides what to measure.
-3. Is the 1080p composite video a hard requirement? It is the job most tied to a room server.
-4. Is the live agent on LiveKit Cloud or Dokploy?
-5. Do we have a latency baseline? The agent logs `[voice-latency]` per turn, but nothing collects it.
+Answered by Surya, 2026-12-14:
+
+- **Goals:** lower cost, better control, faster performance.
+- **The 1080p composite recording is required.** Any replacement must produce it.
+- **The agent runs on both LiveKit Cloud and Dokploy.**
+
+Still open:
+
+1. Why did we move from Pipecat to LiveKit in September?
+2. Do both deployments use the same LiveKit project and `AGENT_NAME`? If so, either one can receive any call, so they
+   must run the same version, and latency has to be measured per deployment.
+3. Baseline: cost per call minute by vendor, and latency per turn. The agent logs `[voice-latency]`; nothing collects it.
