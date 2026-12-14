@@ -1,7 +1,8 @@
 # Full Pipecat: measurements and recording options
 
 Status: research, 2026-12-14. Follows [livekit-inventory.md](livekit-inventory.md). Nothing has been built or tested on
-Pipecat yet. Target set by Surya: full Pipecat, no LiveKit.
+Pipecat yet. Decided by Surya: full Pipecat, SmallWebRTC, audio first and video last. Plan:
+[pipecat-migration.md](pipecat-migration.md).
 
 ## What was measured
 
