@@ -42,7 +42,7 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
 | LLM plugin | `OpenAILLMService` with our URL and headers | Ready-made, **tested** |
 | VoxCPM2 plugin | `TTSService` subclass | Port, including unknown-voice fallback |
 | 200 ms sentence release | Our own step before TTS; Pipecat also holds the last sentence | Port |
-| `TurnDetector` | Flux's own end-of-turn (Smart Turn v3 as the alternative) | Compare both |
+| `TurnDetector` | Our own, on CPU: [pipecat-turn-detection.md](pipecat-turn-detection.md) | Built |
 | Two-word interruption rule | `MinWordsUserTurnStartStrategy` | Ready-made |
 | Silence nudge and cutoff | `user_idle_timeout` + `on_user_turn_idle` | Ready-made + our second timer |
 | Mic off during opening | `MuteUntilFirstBotCompleteUserMuteStrategy` | Ready-made |
@@ -88,7 +88,8 @@ Learned:
 
 - Pipecat sets aside a browser message when its last keep-alive ping is over 3 s old, and may never deliver it. Our
   client must send a ping right before each message (the test page does).
-- If the brain refuses or fails a request, the learner hears nothing. Decide on a spoken line before production.
+- If the brain fails a request, or Deepgram's connection stalls, the learner hears nothing. Decide on a spoken line
+  before production.
 
 **Done when:** a full conversation works from a bare test page against the real `chat/`, and the ported tests pass.
 

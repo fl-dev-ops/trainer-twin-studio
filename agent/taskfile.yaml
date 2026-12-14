@@ -11,6 +11,7 @@ tasks:
     desc: Download required LiveKit model assets
     cmds:
       - uv run python -m livekit.agents download-files
+      - PYTHONPATH=src uv run python -m calls.turn_model
 
   dev:
     interactive: true

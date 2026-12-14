@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from base64 import b64encode
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +25,8 @@ class CallSettings(BaseModel):
     anonymous: bool = False
     ends_at: float | None = None
     webhook_url: str = ""
+    # "flux" lets speech-to-text decide when the learner has finished, to compare on the test page.
+    turn_detector: Literal["own", "flux"] = "own"
 
     def rules(self) -> dict[str, Any]:
         return {"ends_at": self.ends_at, "agent_kind": self.agent_kind}

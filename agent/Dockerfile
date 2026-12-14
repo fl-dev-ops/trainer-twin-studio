@@ -21,6 +21,7 @@ RUN uv sync --locked --no-dev
 COPY . .
 
 RUN uv run python -m livekit.agents download-files
+RUN uv run python -m calls.turn_model
 
 FROM base
 

@@ -58,6 +58,7 @@ from calls.rules import (
 )
 from calls.sentence_release import SentenceRelease
 from calls.settings import CallSettings
+from calls.turn_detector import FinishedSpeaking, TurnDetector
 from calls.voice import build_voice
 
 OPENING_SIGNAL = "session-start"
@@ -174,7 +175,10 @@ class Call:
         stt = DeepgramFluxSTTService(
             api_key=os.environ["DEEPGRAM_API_KEY"],
             settings=DeepgramFluxSTTService.Settings(model="flux-general-en"),
+            # Only writes down the words. We decide when the turn ends and ask for the rest of the text then.
+            vad_force_turn_endpoint=self.settings.turn_detector == "own",
         )
+        own = self.settings.turn_detector == "own"
         llm = BrainLLM(
             api_key=self.settings.runtime_token,
             base_url=os.environ["LLM_BASE_URL"],
@@ -184,14 +188,14 @@ class Call:
         users, assistants = LLMContextAggregatorPair(
             LLMContext(),
             user_params=LLMUserAggregatorParams(
-                # Flux decides when the learner has finished. Over the agent's voice it takes two words to interrupt.
+                # Over the agent's voice it takes two words to interrupt.
                 user_turn_strategies=UserTurnStrategies(
                     start=[MinWordsUserTurnStartStrategy(min_words=2)],
-                    stop=[ExternalUserTurnStopStrategy()],
+                    stop=[FinishedSpeaking(TurnDetector()) if own else ExternalUserTurnStopStrategy()],
                 ),
                 user_mute_strategies=[ListeningGate(lambda: not self._opening_spoken or not self.input_allowed())],
                 user_idle_timeout=USER_AWAY_SECONDS,
-                vad_analyzer=SileroVADAnalyzer(),  # measures when speech really stopped
+                vad_analyzer=SileroVADAnalyzer(),  # reports each silence, which the turn detector then judges
             ),
         )
         release = SentenceRelease(idle_s=float(os.getenv("TTS_IDLE_FLUSH_MS", "200")) / 1000)

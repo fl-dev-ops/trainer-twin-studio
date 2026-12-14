@@ -10,7 +10,7 @@
   h1 { font-size: 22px; margin: 0 0 4px; }
   p { margin: 0 0 20px; color: var(--soft); }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
-  button, input { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  button, input, select { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
   button { cursor: pointer; } button:disabled { opacity: .45; cursor: default; }
   #start { background: #1f6f43; border-color: #1f6f43; color: #fff; }
   #state { margin-left: auto; font-weight: 600; }
@@ -25,7 +25,7 @@
 <h1>Pipecat test call</h1>
 <p>You are a salesperson calling Riley, a head of sales. Use headphones for a fair test of interruptions. Nothing is saved.</p>
 <div class="bar">
-  <button id="start">Start call</button><button id="mute" disabled>Mute</button><button id="end" disabled>End call</button>
+  <button id="start">Start call</button><select id="turns" aria-label="Who decides you have finished"><option value="own">Our turn detector</option><option value="flux">Deepgram Flux</option></select><button id="mute" disabled>Mute</button><button id="end" disabled>End call</button>
   <span id="state" role="status">Not connected</span>
 </div>
 <div id="log" aria-live="polite"><div class="note">The conversation appears here.</div></div>
@@ -68,17 +68,17 @@ function receive(raw) {
   if (data.type === "session-ended") hangUp("Call ended");
   if (data.type === "latency") {
     const row = $("times").insertRow();
-    [`Turn ${data.turnIndex}`, ...[data.endOfTurnDelayMs, data.llmTtftMs, data.ttsTtfbMs, data.e2eLatencyMs].map((ms) => ms == null ? "–" : (ms / 1000).toFixed(2))]
+    [`Turn ${data.turnIndex} (${$("turns").value === "own" ? "ours" : "Flux"})`, ...[data.endOfTurnDelayMs, data.llmTtftMs, data.ttsTtfbMs, data.e2eLatencyMs].map((ms) => ms == null ? "–" : (ms / 1000).toFixed(2))]
       .forEach((value) => { row.insertCell().textContent = value; });
   }
 }
 
 async function start() {
-  $("start").disabled = true; $("log").replaceChildren(); state("Connecting");
+  $("start").disabled = $("turns").disabled = true; $("log").replaceChildren(); state("Connecting");
   while ($("times").rows.length > 2) $("times").deleteRow(2);
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    const call = await (await fetch("/lab/start", { method: "POST", body: "{}" })).json();
+    const call = await (await fetch("/lab/start", { method: "POST", body: JSON.stringify({ turns: $("turns").value }) })).json();
     if (!call.token) throw new Error(call.detail ?? "The call could not start");
     const post = async (method, body) => {
       const response = await fetch(`/calls/${call.id}/offer`, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${call.token}` }, body: JSON.stringify(body) });
@@ -104,7 +104,7 @@ async function start() {
 function hangUp(reason) {
   clearInterval(ping); mic?.getTracks().forEach((track) => track.stop());
   const old = pc; pc = undefined; old?.close(); dc = undefined;
-  if (live) line("", reason); live = false; state(reason); $("start").disabled = false; $("mute").textContent = "Mute";
+  if (live) line("", reason); live = false; state(reason); $("start").disabled = $("turns").disabled = false; $("mute").textContent = "Mute";
   for (const id of ["mute", "end", "text", "send"]) $(id).disabled = true;
 }
 $("start").onclick = start;

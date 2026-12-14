@@ -36,6 +36,12 @@ LINES = [
     "Would it help if I sent you a short example of how another logistics company fixed that?",
 ]
 
+PAUSES = [
+    ("I think the main problem is", "probably the price, to be honest."),
+    ("What I wanted to ask you about was", "how you train new people today."),
+    ("So we could start with a small group and", "then look at the results together."),
+]
+
 
 def spoken(text: str) -> np.ndarray:
     with tempfile.TemporaryDirectory() as folder:
@@ -77,7 +83,7 @@ class Caller:
         self.messages: list[dict] = []
         self.ready, self.ended = asyncio.Event(), asyncio.Event()
 
-    async def connect(self, minutes: float = 10) -> None:
+    async def connect(self, minutes: float = 10, turns: str = "own") -> None:
         self.pc.addTransceiver(self.mic, direction="sendrecv")
         self.channel = self.pc.createDataChannel("chat", ordered=True)
 
@@ -106,7 +112,7 @@ class Caller:
 
         await self.pc.setLocalDescription(await self.pc.createOffer())
         async with httpx.AsyncClient(base_url=self.base, timeout=30) as http:
-            call = (await http.post("/lab/start", json={"minutes": minutes})).raise_for_status().json()
+            call = (await http.post("/lab/start", json={"minutes": minutes, "turns": turns})).raise_for_status().json()
             answer = await http.post(
                 f"/calls/{call['id']}/offer", headers={"Authorization": f"Bearer {call['token']}"},
                 json={"sdp": self.pc.localDescription.sdp, "type": "offer"},
@@ -195,6 +201,32 @@ async def full(caller: Caller, lines: list[np.ndarray]) -> None:
     print(f"RESULT median reply {statistics.median(waits):.2f}s of {len(waits)}")
 
 
+async def pauses(caller: Caller, audio: list[np.ndarray]) -> None:
+    """Stops to think in the middle of each sentence; the agent must wait."""
+    await opening(caller)
+    cut, sentences = 0, len(audio) // 2
+    for index in range(0, len(audio), 2):
+        await caller.agent_finishes()
+        await asyncio.sleep(0.8)
+        stopped = await caller.say(audio[index])
+        await asyncio.sleep(1.2)
+        early = any(at > stopped + 0.05 for at in caller.loud_at)
+        stopped = await caller.say(audio[index + 1])
+        cut += early
+        print(f"  {'CUT IN during the pause' if early else 'waited'}; reply after {await caller.agent_starts(stopped) - stopped:.2f}s", flush=True)
+    said = [data["text"] for data in caller.messages if data["type"] == "transcript" and data["role"] == "user"]
+    print(f"RESULT spoke over a pause {cut} of {sentences} times; {len(said) - sentences} of {sentences} pauses were taken as the end")
+
+
+async def short_answers(caller: Caller, audio: list[np.ndarray]) -> None:
+    await opening(caller)
+    for line in audio:
+        await caller.agent_finishes()
+        await asyncio.sleep(0.8)
+        stopped = await caller.say(line)
+        print(f"  reply after {await caller.agent_starts(stopped) - stopped:.2f}s", flush=True)
+
+
 async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> None:
     await opening(caller)
     await caller.agent_finishes()
@@ -219,12 +251,13 @@ async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:7860")
-    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit"], default="full")
+    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short"], default="full")
+    parser.add_argument("--turns", choices=["own", "flux"], default="own")
     options = parser.parse_args()
-    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": []}[options.scenario]
+    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."]}[options.scenario]
     audio = [spoken(line) for line in words]  # before connecting: this blocks
     caller = Caller(options.base)
-    await caller.connect(minutes=0.75 if options.scenario == "limit" else 10)
+    await caller.connect(minutes=0.75 if options.scenario == "limit" else 10, turns=options.turns)
     try:
         if options.scenario == "full":
             await full(caller, audio)
@@ -234,6 +267,8 @@ async def main() -> None:
             while caller.pc.connectionState == "connected" and time.perf_counter() - began < 70:
                 await asyncio.sleep(0.1)
             print(f"RESULT call closed after {time.perf_counter() - began:.0f}s; agent last heard at {caller.loud_at[-1] - began:.0f}s")
+        elif options.scenario in ("pause", "short"):
+            await (pauses if options.scenario == "pause" else short_answers)(caller, audio)
         else:
             await over_the_agent(caller, audio[0], must_stop=options.scenario == "cut")
     finally:

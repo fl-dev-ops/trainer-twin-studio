@@ -29,6 +29,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
 
 from calls.call import Call, CallResult
 from calls.settings import CallSettings
+from calls.turn_detector import load as load_turn_models
 
 # A reserved call whose browser never arrives gives its place back.
 UNUSED_CALL_SECONDS = 120.0
@@ -114,6 +115,7 @@ class Calls:
 
 
 def create_app(*, on_finished: Finished | None = None) -> FastAPI:
+    load_turn_models()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     calls = Calls(limit=int(os.getenv("MAX_CALLS", "4")), on_finished=on_finished)
     app.state.calls = calls

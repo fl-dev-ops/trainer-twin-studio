@@ -107,6 +107,7 @@ async def test_a_server_error_is_retried_and_a_refusal_is_not(speech_service):
 def server(monkeypatch):
     monkeypatch.setenv("COPILOT_SERVICE_SECRET", "service")
     monkeypatch.setenv("MAX_CALLS", "1")
+    monkeypatch.setattr("calls.server.load_turn_models", lambda: None)
     with TestClient(create_app()) as client:
         yield client
 

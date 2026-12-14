@@ -1,5 +1,6 @@
 """A test page for Pipecat calls: the real chat/ brain, Deepgram and VoxCPM2, with a made-up session.
 
+    cd agent && PYTHONPATH=src uv run python -m calls.turn_model   (once)
     cd agent && uv run python lab/lab.py      then open http://localhost:7860
 
 Nothing is saved: no database, webhook, recording or traces. Stands in for the studio, as chat/scripts/check-text-roleplay.ts
@@ -119,6 +120,7 @@ async def start(request: Request) -> dict[str, str]:
     settings = CallSettings(
         sessionId=call_id, orgId=ORG, runtimeToken=tokens[call_id], agentSlug="pipecat-lab", agent_kind="ROLEPLAY",
         voice=str(body.get("voice") or ""), hold_opening=True, ends_at=time.time() + minutes * 60,
+        turn_detector="flux" if body.get("turns") == "flux" else "own",
     )
     return {"id": call_id, "token": app.state.calls.reserve(settings)}
 
