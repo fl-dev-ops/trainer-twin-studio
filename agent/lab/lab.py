@@ -1,0 +1,171 @@
+"""A test page for Pipecat calls: the real chat/ brain, Deepgram and VoxCPM2, with a made-up session.
+
+    cd agent && uv run python lab/lab.py      then open http://localhost:7860
+
+Nothing is saved: no database, webhook, recording or traces. Stands in for the studio, as chat/scripts/check-text-roleplay.ts
+does. Needs agent/.env (DEEPGRAM_API_KEY, TTS_*) and chat/.env.local (model gateway keys). Model calls cost real money.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import uvicorn
+from dotenv import dotenv_values, load_dotenv
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse
+
+AGENT = Path(__file__).resolve().parents[1]
+CHAT = AGENT.parent / "chat"
+PORT = int(os.getenv("LAB_PORT", "7860"))
+CHAT_PORT = int(os.getenv("LAB_CHAT_PORT", "2092"))
+ORG = "pipecat-lab"
+
+load_dotenv(AGENT / ".env", override=True)
+SECRET = secrets.token_hex(24)  # only for this run
+os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1")
+sys.path.insert(0, str(AGENT / "src"))
+
+from calls.server import create_app  # noqa: E402
+from calls.settings import CallSettings  # noqa: E402
+
+SKILL = """# First call with a sales manager
+You are Riley Shah, head of sales at a 60-person logistics software company. A salesperson (the learner) is calling you
+for the first time about a sales training product. You agreed to ten minutes.
+- Open by greeting them by name and asking what this call is about.
+- Your real problem: new hires take six months to close their first deal, and two left last quarter. Share it only when
+  asked a good question about your team. If they pitch before asking anything, get a little impatient.
+- You worry about price and about your team having no time.
+- If they ask good questions and propose a clear next step, agree to it, say goodbye and end the call with end_call.
+- If they say goodbye or ask to end, say a short goodbye and use end_call.
+Speak naturally and briefly: one to three sentences."""
+
+
+@asynccontextmanager
+async def brain():
+    """The real chat service, from a temporary copy so it can run beside a developer's own."""
+    if not (CHAT / "node_modules").exists():
+        raise SystemExit("Run `bun install` in chat/ first.")
+    for port in (PORT, CHAT_PORT):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                raise SystemExit(f"Port {port} is already in use. Is another lab running?")
+    folder = Path(tempfile.mkdtemp(prefix="pipecat-lab-chat-"))
+    for name in ("agent", "prompts"):
+        shutil.copytree(CHAT / name, folder / name)
+    shutil.copy(CHAT / "package.json", folder)
+    shutil.rmtree(folder / "agent" / "instrumentation", ignore_errors=True)  # keep made-up calls out of Langfuse
+    (folder / "node_modules").symlink_to(CHAT / "node_modules", target_is_directory=True)
+    env = {
+        **os.environ,
+        **{key: value for key, value in dotenv_values(CHAT / ".env.local").items() if value},
+        "COPILOT_SERVICE_SECRET": SECRET,
+        "STUDIO_URL": f"http://127.0.0.1:{PORT}",
+        "LANGFUSE_PUBLIC_KEY": "",
+        "LANGFUSE_SECRET_KEY": "",
+    }
+    command = [str(CHAT / "node_modules/.bin/eve"), "dev", "--host", "127.0.0.1", "--port", str(CHAT_PORT), "--no-ui", "--no-default-extensions"]
+    process = subprocess.Popen(command, cwd=folder, env=env, start_new_session=True)  # own group: eve starts children
+    try:
+        async with httpx.AsyncClient(timeout=1) as http:
+            for _ in range(120):
+                if process.poll() is not None:
+                    raise SystemExit("The chat service stopped before it was ready.")
+                try:
+                    await http.get(f"http://127.0.0.1:{CHAT_PORT}")
+                    break
+                except httpx.HTTPError:
+                    await asyncio.sleep(0.5)
+            else:
+                raise SystemExit("The chat service did not start.")
+        yield
+    finally:
+        for stop in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, stop)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(3)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+app = create_app()
+tokens: dict[str, str] = {}  # session id -> its runtime token
+
+
+@app.get("/")
+async def page() -> FileResponse:
+    return FileResponse(Path(__file__).with_name("page.html"))
+
+
+@app.post("/lab/start")
+async def start(request: Request) -> dict[str, str]:
+    body = await request.json()
+    call_id = f"lab-{int(time.time())}-{secrets.token_hex(3)}"
+    tokens[call_id] = secrets.token_hex(16)
+    minutes = min(max(float(body.get("minutes") or 10), 0.2), 30)
+    settings = CallSettings(
+        sessionId=call_id, orgId=ORG, runtimeToken=tokens[call_id], agentSlug="pipecat-lab", agent_kind="ROLEPLAY",
+        voice=str(body.get("voice") or ""), hold_opening=True, ends_at=time.time() + minutes * 60,
+    )
+    return {"id": call_id, "token": app.state.calls.reserve(settings)}
+
+
+@app.post("/api/copilot/studio")
+async def studio(request: Request) -> dict:
+    """What the brain asks the studio for. Workspace tools are not part of the lab."""
+    if not secrets.compare_digest(request.headers.get("authorization", ""), f"Bearer {SECRET}"):
+        raise HTTPException(401)
+    body = await request.json()
+    call_id, action = str(body.get("sessionId")), body.get("action")
+    if call_id not in tokens:
+        raise HTTPException(404)
+    if action == "authorizeRuntimeSession":
+        return {"valid": True, "anonymous": False}
+    if action == "recordTurnEvidence":
+        return {"ok": True}
+    if action == "finishSession":
+        asyncio.get_running_loop().create_task(app.state.calls.end(call_id))
+        return {"ok": True}
+    if action == "getSessionContext":
+        return {
+            "sessionId": call_id, "documents": [], "learnerName": "Sam",
+            "persona": {"slug": "lab-buyer", "version": 1, "data": {"name": "Riley Shah"}},
+            "agent": {"slug": "pipecat-lab", "kind": "ROLEPLAY", "version": 1, "data": {
+                "name": "First call with a sales manager", "source": "scenario-ingest",
+                "before": {"preScreenshare": False, "preUpload": False, "duringUpload": False},
+                "scenario": {"trainer_role": "head of sales", "learner_role": "salesperson"},
+                "skill": SKILL,
+            }},
+        }
+    raise HTTPException(400, f"Not part of the lab: {action}")
+
+
+async def main() -> None:
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
+    server.capture_signals = contextlib.nullcontext  # uvicorn would exit before the brain below is stopped
+    stop = asyncio.Event()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(name, stop.set)
+    async with brain():
+        serving = asyncio.create_task(server.serve())
+        print(f"\n  Test page ready: http://localhost:{PORT}   (Ctrl+C stops everything)\n", flush=True)
+        await asyncio.wait({serving, asyncio.create_task(stop.wait())}, return_when=asyncio.FIRST_COMPLETED)
+        server.should_exit = True
+        await serving
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,442 @@
+"""One voice call: the learner's audio in, the brain's answers out, and our rules for starting and ending it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from loguru import logger
+from openai import AsyncOpenAI
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    ErrorFrame,
+    Frame,
+    InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
+    TTSSpeakFrame,
+)
+from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIProcessor
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pipecat.turns.user_mute import BaseUserMuteStrategy
+from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.workers.runner import WorkerRunner
+
+from calls.rules import (
+    GOODBYE_LEAD_SECONDS,
+    SILENCE_CUTOFF_SECONDS,
+    USER_AWAY_SECONDS,
+    goodbye_delay,
+    goodbye_line,
+    seconds_until_end,
+    silence_goodbye_line,
+)
+from calls.sentence_release import SentenceRelease
+from calls.settings import CallSettings
+from calls.voice import build_voice
+
+OPENING_SIGNAL = "session-start"
+USER_INACTIVE_SIGNAL = "__TRAINERTWIN_USER_INACTIVE__"
+# A page that never says it is ready must not stall the call.
+OPENING_RELEASE_TIMEOUT = 60.0
+# The learner is heard once the opening was spoken. If no opening comes at all, they are heard after this.
+OPENING_SPOKEN_TIMEOUT = 30.0
+GOODBYE_PLAYOUT_TIMEOUT = 20.0
+MAX_TYPED_CHARACTERS = 8_000
+
+
+class BrainLLM(OpenAILLMService):
+    """The chat service can take tens of seconds before its first word (reasoning, retrieval)."""
+
+    def create_client(self, api_key=None, base_url=None, default_headers=None, **_kwargs):
+        return AsyncOpenAI(api_key=api_key, base_url=base_url, default_headers=default_headers, timeout=60.0, max_retries=3)
+
+
+class CallMessages(RTVIProcessor):
+    """Pipecat's browser messages, minus the ones that would write to the conversation around our own rules."""
+
+    BLOCKED = frozenset({"send-text", "send-file", "raw-audio", "raw-audio-batch", "dtmf", "llm-function-call-result"})
+
+    async def _handle_message(self, message, user_id=None):
+        if message.type not in self.BLOCKED:
+            await super()._handle_message(message, user_id)
+
+
+class ListeningGate(BaseUserMuteStrategy):
+    """The learner isn't heard until the opening was spoken, nor once the call is ending."""
+
+    def __init__(self, closed: Callable[[], bool]) -> None:
+        super().__init__()
+        self._closed = closed
+
+    async def process_frame(self, frame: Frame) -> bool:
+        return self._closed()
+
+
+class SpeechTracker(BaseObserver):
+    """Is the agent speaking, or about to? A reply counts from the brain's first word until its audio has played."""
+
+    def __init__(self, llm: FrameProcessor, assistants: FrameProcessor) -> None:
+        super().__init__()
+        self._llm = llm
+        self._after_speaker = assistants  # it sits right after the speaker, and keeps the end marker to itself
+        self.speaking = False
+        self.replying = False
+        self.last_started_at: float | None = None
+
+    @property
+    def quiet(self) -> bool:
+        return not self.speaking and not self.replying
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        frame = data.frame
+        if isinstance(frame, BotStartedSpeakingFrame):
+            if not self.speaking:
+                self.last_started_at = time.time()
+            self.speaking = True
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self.speaking = False
+        elif isinstance(frame, InterruptionFrame):
+            self.replying = False
+        elif isinstance(frame, LLMFullResponseStartFrame) and data.source is self._llm:
+            self.replying = True
+        elif isinstance(frame, LLMFullResponseEndFrame) and data.destination is self._after_speaker:
+            self.replying = False
+
+
+@dataclass
+class CallResult:
+    """What a finished call hands over (the web's session webhook takes these fields)."""
+
+    status: str = "ABANDONED"
+    transcript: list[dict[str, Any]] = field(default_factory=list)
+    reason: str = ""
+
+
+class Call:
+    def __init__(self, settings: CallSettings, *, on_finished: Callable[[CallResult], Awaitable[None]] | None = None) -> None:
+        self.settings = settings
+        self.result = CallResult()
+        self._on_finished = on_finished
+        self._opening_release = asyncio.Event()
+        self._opening_spoken = not settings.hold_opening
+        self._ending = False
+        self._typed_before_opening: list[str] = []
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._silence: asyncio.Task[None] | None = None
+        self._worker: PipelineWorker | None = None
+        self._speech: SpeechTracker | None = None
+        self._turn = 0
+
+    # ---- rules ----
+
+    def seconds_left(self) -> float | None:
+        return seconds_until_end(self.settings.rules(), time.time())
+
+    def input_allowed(self) -> bool:
+        left = self.seconds_left()
+        return not self._ending and (left is None or left > 0)
+
+    # ---- running ----
+
+    async def run(self, connection: SmallWebRTCConnection) -> CallResult:
+        if self.settings.anonymous and not self.seconds_left():
+            raise ValueError("A public call needs a deadline in the future")
+        transport = SmallWebRTCTransport(
+            webrtc_connection=connection,
+            params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+        )
+        stt = DeepgramFluxSTTService(
+            api_key=os.environ["DEEPGRAM_API_KEY"],
+            settings=DeepgramFluxSTTService.Settings(model="flux-general-en"),
+        )
+        llm = BrainLLM(
+            api_key=self.settings.runtime_token,
+            base_url=os.environ["LLM_BASE_URL"],
+            default_headers=self.settings.brain_headers(),
+            settings=BrainLLM.Settings(model=os.getenv("LLM_MODEL", "").strip() or "trainertwin-runtime"),
+        )
+        users, assistants = LLMContextAggregatorPair(
+            LLMContext(),
+            user_params=LLMUserAggregatorParams(
+                # Flux decides when the learner has finished. Over the agent's voice it takes two words to interrupt.
+                user_turn_strategies=UserTurnStrategies(
+                    start=[MinWordsUserTurnStartStrategy(min_words=2)],
+                    stop=[ExternalUserTurnStopStrategy()],
+                ),
+                user_mute_strategies=[ListeningGate(lambda: not self._opening_spoken or not self.input_allowed())],
+                user_idle_timeout=USER_AWAY_SECONDS,
+                vad_analyzer=SileroVADAnalyzer(),  # measures when speech really stopped
+            ),
+        )
+        release = SentenceRelease(idle_s=float(os.getenv("TTS_IDLE_FLUSH_MS", "200")) / 1000)
+        pipeline = Pipeline([
+            transport.input(), stt, users, llm, release, build_voice(self.settings.voice), transport.output(), assistants,
+        ])
+        self._speech = SpeechTracker(llm, assistants)
+        latency = UserBotLatencyObserver()
+        worker = PipelineWorker(
+            pipeline,
+            params=PipelineParams(
+                audio_in_sample_rate=16_000, audio_out_sample_rate=48_000, enable_metrics=True, enable_usage_metrics=True,
+            ),
+            rtvi_processor=CallMessages(),
+            observers=[self._speech, latency],
+            idle_timeout_secs=None,  # our own silence and deadline rules end calls
+        )
+        self._worker = worker
+        self._bind(transport, worker, users, assistants, latency)
+        if self.seconds_left() is not None:
+            self._spawn(self._end_at_deadline())
+        runner = WorkerRunner(handle_sigint=False)
+        await runner.add_workers(worker)
+        try:
+            await runner.run()
+        finally:
+            self._ending = True
+            await self._stop_tasks()
+            logger.info("Call {} finished: {} ({})", self.settings.session_id, self.result.status, self.result.reason)
+            if self._on_finished is not None:
+                await self._on_finished(self.result)
+        return self.result
+
+    def _bind(self, transport, worker, users, assistants, latency) -> None:
+        @transport.event_handler("on_client_connected")
+        async def on_connected(_transport, _client):
+            self._spawn(self._open())
+
+        @transport.event_handler("on_client_disconnected")
+        async def on_disconnected(_transport, _client):
+            await self._finish("ABANDONED", "learner left")
+
+        @worker.rtvi.event_handler("on_client_message")
+        async def on_message(_rtvi, message):
+            await self._on_message(message.type, message.data if isinstance(message.data, dict) else {})
+
+        @users.event_handler("on_user_turn_started")
+        async def on_user_started(*_args):
+            self._cancel_silence()
+
+        @users.event_handler("on_user_turn_stopped")
+        async def on_user_stopped(_aggregator, _strategy, message):
+            if message.content:
+                self._turn += 1
+                await self._say_transcript("user", message.content, _epoch(message.timestamp))
+
+        @users.event_handler("on_user_turn_idle")
+        async def on_idle(_aggregator):
+            if self._silence is None and self._opening_spoken and self.input_allowed():
+                self._silence = self._spawn(self._silence_cutoff())
+                await self._ask_brain("developer", USER_INACTIVE_SIGNAL)
+
+        @assistants.event_handler("on_assistant_turn_stopped")
+        async def on_assistant_stopped(_aggregator, message):
+            if message.content:
+                # When its sound started, not when the brain started writing.
+                started = max(_epoch(message.timestamp) or 0, self._speech.last_started_at or 0) or None
+                await self._say_transcript("trainer", message.content, started, interrupted=message.interrupted)
+            await self._opening_done()
+
+        @worker.event_handler("on_pipeline_error")
+        async def on_error(_worker, frame: ErrorFrame):
+            logger.error("Call {}: {}", self.settings.session_id, frame.error)
+            await self._opening_done()  # a failed opening must not leave the learner unheard
+
+        @latency.event_handler("on_latency_breakdown")
+        async def on_latency(_observer, breakdown):
+            if not self._turn:
+                return
+            parts = {item.processor.split("#")[0]: round(item.duration_secs * 1000) for item in breakdown.ttfb}
+            line = {
+                "sessionId": self.settings.session_id,
+                "turnIndex": self._turn,
+                "e2eLatencyMs": round(breakdown.total_secs * 1000),
+                "endOfTurnDelayMs": round(breakdown.user_turn_secs * 1000) if breakdown.user_turn_secs else None,
+                "llmTtftMs": parts.get("BrainLLM"),
+                "ttsTtfbMs": parts.get("VoxCPM2Voice"),
+            }
+            logger.info("[voice-latency] {}", json.dumps(line))
+            await self._tell_browser({"type": "latency", **line})
+
+    async def _on_message(self, kind: str, data: dict[str, Any]) -> None:
+        if kind == "end-call":
+            self._spawn(self.end_after_goodbye())
+        elif kind == "begin-opening":
+            self._opening_release.set()
+        elif kind == "chat-message" and not self.settings.anonymous and self.input_allowed():
+            text = str(data.get("text") or "").strip()[:MAX_TYPED_CHARACTERS]
+            if not text:
+                return
+            if not self._opening_spoken:
+                self._typed_before_opening.append(text)
+                return
+            await self._submit(text)
+
+    # ---- opening ----
+
+    async def _open(self) -> None:
+        if self.settings.hold_opening:
+            try:
+                await asyncio.wait_for(self._opening_release.wait(), OPENING_RELEASE_TIMEOUT)
+            except TimeoutError:
+                logger.warning("Call {}: the page never released the opening; speaking anyway", self.settings.session_id)
+        if not self.input_allowed():
+            return
+        await self._ask_brain("developer", OPENING_SIGNAL)
+        await asyncio.sleep(OPENING_SPOKEN_TIMEOUT)
+        while not self._speech.quiet:
+            await asyncio.sleep(0.2)
+        await self._opening_done()
+
+    async def _opening_done(self) -> None:
+        if self._opening_spoken:
+            return
+        self._opening_spoken = True
+        waiting, self._typed_before_opening = self._typed_before_opening, []
+        if waiting and self.input_allowed():
+            await self._submit("\n".join(waiting))
+
+    # ---- speaking ----
+
+    async def _ask_brain(self, role: str, content: str) -> None:
+        await self._worker.queue_frame(LLMMessagesAppendFrame([{"role": role, "content": content}], run_llm=True))
+
+    async def _submit(self, text: str) -> None:
+        """A typed message: stops the agent, then counts as the learner's turn."""
+        self._cancel_silence()
+        await self._worker.rtvi.interrupt_bot()
+        self._turn += 1
+        await self._say_transcript("user", text, time.time())
+        await self._ask_brain("user", text)
+
+    async def _speak_line(self, line: str, timeout: float) -> None:
+        """One of our fixed lines, heard to the end: nothing the learner does cuts it off."""
+        frame = TTSSpeakFrame(line)
+        frame.interruptible = False
+        before = self._speech.last_started_at
+        await self._worker.queue_frame(frame)
+        try:
+            async with asyncio.timeout(timeout):
+                while self._speech.last_started_at == before:
+                    await asyncio.sleep(0.05)
+                await self._until_quiet()
+        except TimeoutError:
+            logger.warning("Call {}: a closing line did not finish in {}s", self.settings.session_id, timeout)
+
+    async def _until_quiet(self) -> None:
+        still = 0
+        while still < 3:  # sentences have tiny gaps between them
+            still = still + 1 if self._speech.quiet else 0
+            await asyncio.sleep(0.05)
+
+    # ---- ending ----
+
+    async def end_after_goodbye(self) -> None:
+        """The learner, or the brain, ended the call: finish the line being spoken, then leave."""
+        if self._ending:
+            return
+        self._ending = True
+        try:
+            await asyncio.wait_for(self._until_quiet(), GOODBYE_PLAYOUT_TIMEOUT)
+        except TimeoutError:
+            pass
+        await self._tell_browser({"type": "session-ended", "status": "completed"})
+        await self._finish("COMPLETED", "ended")
+
+    async def _end_at_deadline(self) -> None:
+        notice = goodbye_delay(self.seconds_left() or 0.0)
+        if notice is not None:
+            await asyncio.sleep(notice)
+            if self.input_allowed():
+                left = self.seconds_left() or 0.0
+                await self._speak_line(goodbye_line(self.settings.rules()), min(GOODBYE_LEAD_SECONDS, left))
+                self._ending = True
+        await asyncio.sleep(self.seconds_left() or 0.0)
+        await self._finish("COMPLETED", "time limit")
+
+    async def _silence_cutoff(self) -> None:
+        await asyncio.sleep(SILENCE_CUTOFF_SECONDS - USER_AWAY_SECONDS)
+        if not self.input_allowed():
+            return
+        self._ending = True
+        await self._speak_line(silence_goodbye_line(self.settings.rules()), 15)
+        await self._finish("ABANDONED", "silence")
+
+    def _cancel_silence(self) -> None:
+        # Once the goodbye has begun the call is ending; speaking no longer brings it back.
+        if self._silence is not None and not self._ending:
+            self._silence.cancel()
+            self._silence = None
+
+    async def _finish(self, status: str, reason: str) -> None:
+        if self.result.reason:
+            return
+        self._ending = True
+        self.result.status, self.result.reason = status, reason
+        await self._worker.cancel(reason=reason)
+
+    # ---- small things ----
+
+    async def _say_transcript(self, role: str, text: str, spoken_at: float | None, **extra: Any) -> None:
+        line: dict[str, Any] = {"role": role, "text": text.strip()}
+        if spoken_at:
+            line["spokenAt"] = round(spoken_at * 1000)
+        self.result.transcript.append(line)
+        await self._tell_browser({"type": "transcript", **line, **extra})
+
+    async def _tell_browser(self, data: dict[str, Any]) -> None:
+        try:
+            await self._worker.rtvi.send_server_message(data)
+        except Exception as error:  # the page may be gone already
+            logger.debug("Could not send {} to the page: {}", data.get("type"), error)
+
+    def _spawn(self, work: Awaitable[Any]) -> asyncio.Task[Any]:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+
+        def done(finished: asyncio.Task[Any]) -> None:
+            self._tasks.discard(finished)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.opt(exception=finished.exception()).error("Call {}: a background task failed", self.settings.session_id)
+
+        task.add_done_callback(done)
+        return task
+
+    async def _stop_tasks(self) -> None:
+        current = asyncio.current_task()
+        tasks = [task for task in self._tasks if task is not current]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _epoch(timestamp: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(timestamp).timestamp() if timestamp else None
+    except ValueError:
+        return None

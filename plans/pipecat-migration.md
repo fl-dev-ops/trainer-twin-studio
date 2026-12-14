@@ -1,6 +1,6 @@
 # Plan: replace LiveKit with Pipecat
 
-Status: proposed, 2026-12-14. Branch `explore/pipecat`. Background: [livekit-inventory.md](livekit-inventory.md) (what
+Status: phase 1 in progress, 2026-12-14. Branch `explore/pipecat`. Background: [livekit-inventory.md](livekit-inventory.md) (what
 LiveKit does today) and [pipecat-findings.md](pipecat-findings.md) (measurements, video options).
 
 ## Goal
@@ -63,6 +63,32 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
 4. **Messages:** answers, code chunks, signed whiteboard result, screen state.
 5. **Screen observer:** take frames from the screen track; replace LiveKit's LLM classes with the OpenAI SDK.
 6. **Remove** LiveKit packages, `recording/egress.py`, unused `tools/`, `livekit.toml`.
+
+**Progress (2026-12-14).** A conversation works from the test page with the real `chat/`, Deepgram and VoxCPM2. Code:
+`agent/src/calls/`; test page and simulated caller: `agent/lab/`. Run it with `cd agent && uv run python lab/lab.py`.
+
+- Done: call server with tokens and a limit, pipeline, held opening, typed messages, interruptions, goodbye on time limit
+  and silence, hang-up by learner or brain, transcript, latency line, voice fallback.
+- Left: one process per call, code/choice/whiteboard answers, screen observer, usage, webhook, 30 s rejoin after a page
+  refresh, removing LiveKit. Silence rules are tested without a live call only.
+
+Laptop, scripted caller, one role play, 16 turns. The LiveKit column is the 30-day laptop median from Langfuse, real calls
+with other content, so it is a guide and not a fair test:
+
+| Median | LiveKit, laptop | Pipecat, laptop |
+| --- | --- | --- |
+| Finished speaking | 0.95 s | 0.85 s |
+| Brain, first words | 3.02 s | 1.62 s (not due to Pipecat) |
+| Voice, first audio | 0.46 s | 0.66 s |
+| Total | 4.65 s | 3.59 s |
+
+Interruptions: "mm-hm" did not stop the agent in 3 of 3 tries. A real interruption stopped it in 1.1-1.5 s (4 tries).
+
+Learned:
+
+- Pipecat sets aside a browser message when its last keep-alive ping is over 3 s old, and may never deliver it. Our
+  client must send a ping right before each message (the test page does).
+- If the brain refuses or fails a request, the learner hears nothing. Decide on a spoken line before production.
 
 **Done when:** a full conversation works from a bare test page against the real `chat/`, and the ported tests pass.
 

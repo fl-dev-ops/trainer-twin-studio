@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "trainertwin-agent"
 version = "0.1.0"
 description = "LiveKit voice agent for TrainerTwin mock interviews"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 dependencies = [
     "aiohttp>=3.9",
@@ -19,6 +19,9 @@ dependencies = [
     "pydantic>=2.0",
     "boto3>=1.35.0",
     "av>=17.1.0",
+    "pipecat-ai[deepgram,openai,silero,tracing,webrtc,webrtc-video]==1.18.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
 ]
 
 [dependency-groups]

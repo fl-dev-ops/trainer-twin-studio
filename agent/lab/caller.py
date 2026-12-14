@@ -1,0 +1,244 @@
+"""A simulated learner: speaks to a running lab over WebRTC and times the replies from the audio itself.
+
+    uv run python lab/caller.py                 a full call (macOS: lines are spoken by `say`)
+    uv run python lab/caller.py --scenario mhm   says "mm-hm" over the agent, which must keep talking
+    uv run python lab/caller.py --scenario cut   talks over the agent, which must stop
+    uv run python lab/caller.py --scenario limit a 45-second call: the agent must say goodbye, then hang up
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import fractions
+import json
+import statistics
+import subprocess
+import tempfile
+import time
+import uuid
+import wave
+from pathlib import Path
+
+import httpx
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import AudioStreamTrack, MediaStreamError
+from av import AudioFrame, AudioResampler
+
+RATE = 48_000
+STEP = RATE // 50
+LOUD = 250  # 16-bit level above which the agent counts as speaking
+LINES = [
+    "Hi Riley, thanks for taking the call. I wanted to learn how your sales team is doing at the moment.",
+    "How long does it usually take a new hire to close their first deal?",
+    "What has that cost you over the last quarter?",
+    "Would it help if I sent you a short example of how another logistics company fixed that?",
+]
+
+
+def spoken(text: str) -> np.ndarray:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "line.wav"
+        subprocess.run(["say", "-o", str(path), f"--data-format=LEI16@{RATE}", text], check=True)
+        with wave.open(str(path)) as file:
+            audio = np.frombuffer(file.readframes(file.getnframes()), np.int16)
+    loud = np.flatnonzero(np.abs(audio) > 200)  # trim silence so "stopped speaking" is exact
+    return audio[loud[0] : loud[-1] + 1]
+
+
+class Microphone(AudioStreamTrack):
+    def __init__(self) -> None:
+        super().__init__()
+        self.left = np.zeros(0, np.int16)
+        self.stopped_at = 0.0
+        self._count = 0
+        self._began = 0.0
+
+    async def recv(self) -> AudioFrame:
+        self._began = self._began or time.perf_counter()  # from the first frame sent: no burst of backlog
+        await asyncio.sleep(max(0, self._began + self._count * 0.02 - time.perf_counter()))
+        samples = np.zeros(STEP, np.int16)
+        if len(self.left):
+            part, self.left = self.left[:STEP], self.left[STEP:]
+            samples[: len(part)] = part
+            if not len(self.left):
+                self.stopped_at = time.perf_counter()
+        frame = AudioFrame.from_ndarray(samples[None], format="s16", layout="mono")
+        frame.sample_rate, frame.pts, frame.time_base = RATE, self._count * STEP, fractions.Fraction(1, RATE)
+        self._count += 1
+        return frame
+
+
+class Caller:
+    def __init__(self, base: str) -> None:
+        self.base, self.mic, self.pc = base, Microphone(), RTCPeerConnection()
+        self.loud_at: list[float] = []
+        self.messages: list[dict] = []
+        self.ready, self.ended = asyncio.Event(), asyncio.Event()
+
+    async def connect(self, minutes: float = 10) -> None:
+        self.pc.addTransceiver(self.mic, direction="sendrecv")
+        self.channel = self.pc.createDataChannel("chat", ordered=True)
+
+        @self.pc.on("track")
+        def on_track(track):
+            self.listening = asyncio.ensure_future(self._listen(track))
+
+        @self.channel.on("open")
+        def on_open():
+            self.pinging = asyncio.ensure_future(self._ping())
+            self.send("client-ready", {"version": "2.0.0", "about": {"library": "lab-caller"}})
+
+        @self.channel.on("message")
+        def on_message(raw):
+            message = json.loads(raw)
+            if message.get("type") == "bot-ready":
+                self.ready.set()
+            elif message.get("type") == "server-message":
+                data = message["data"]
+                self.messages.append(data)
+                if data["type"] == "transcript":
+                    print(f"  {'caller' if data['role'] == 'user' else 'agent '}: {data['text']}{' (interrupted)' if data.get('interrupted') else ''}", flush=True)
+                if data["type"] == "session-ended":
+                    print(f"  hung up {time.perf_counter() - self.loud_at[-1]:.2f}s after the agent's last sound", flush=True)
+                    self.ended.set()
+
+        await self.pc.setLocalDescription(await self.pc.createOffer())
+        async with httpx.AsyncClient(base_url=self.base, timeout=30) as http:
+            call = (await http.post("/lab/start", json={"minutes": minutes})).raise_for_status().json()
+            answer = await http.post(
+                f"/calls/{call['id']}/offer", headers={"Authorization": f"Bearer {call['token']}"},
+                json={"sdp": self.pc.localDescription.sdp, "type": "offer"},
+            )
+        answer = answer.raise_for_status().json()
+        await self.pc.setRemoteDescription(RTCSessionDescription(answer["sdp"], answer["type"]))
+        await asyncio.wait_for(self.ready.wait(), 20)
+
+    def send(self, kind: str, data: dict) -> None:
+        self.channel.send(f"ping: {time.time()}")  # as page.html: a message after a stale ping is dropped
+        self.channel.send(json.dumps({"label": "rtvi-ai", "id": str(uuid.uuid4()), "type": kind, "data": data}))
+
+    def tell(self, kind: str, **data) -> None:
+        self.send("client-message", {"t": kind, "d": data})
+
+    async def _ping(self) -> None:
+        while self.channel.readyState == "open":
+            self.channel.send(f"ping: {time.time()}")
+            await asyncio.sleep(1)
+
+    async def _listen(self, track) -> None:
+        resampler = AudioResampler(format="s16", layout="mono", rate=RATE)
+        try:
+            while True:
+                for frame in resampler.resample(await track.recv()):
+                    if np.abs(frame.to_ndarray()).max() > LOUD:
+                        self.loud_at.append(time.perf_counter())
+        except MediaStreamError:
+            pass
+
+    def speaking(self, gap: float = 0.3) -> bool:
+        return bool(self.loud_at) and time.perf_counter() - self.loud_at[-1] < gap
+
+    async def agent_starts(self, after: float, timeout: float = 45) -> float:
+        async with asyncio.timeout(timeout):
+            while True:
+                heard = next((at for at in reversed(self.loud_at) if at > after), None)
+                if heard is not None:
+                    return next(at for at in self.loud_at if at > after)
+                await asyncio.sleep(0.01)
+
+    async def agent_finishes(self) -> None:
+        while self.speaking(1.5):
+            await asyncio.sleep(0.05)
+
+    async def say(self, audio: np.ndarray) -> float:
+        self.mic.left = audio.copy()
+        while len(self.mic.left):
+            await asyncio.sleep(0.005)
+        return self.mic.stopped_at
+
+    async def close(self) -> None:
+        await self.pc.close()
+
+
+async def opening(caller: Caller) -> None:
+    released = time.perf_counter()
+    caller.tell("begin-opening")
+    print(f"  opening heard after {await caller.agent_starts(released) - released:.2f}s")
+
+
+async def full(caller: Caller, lines: list[np.ndarray]) -> None:
+    await opening(caller)
+    waits = []
+    for line in lines:
+        await caller.agent_finishes()
+        await asyncio.sleep(0.8)
+        stopped = await caller.say(line)
+        waits.append(await caller.agent_starts(stopped) - stopped)
+        print(f"  reply after {waits[-1]:.2f}s", flush=True)
+        if caller.ended.is_set():
+            break
+    await caller.agent_finishes()
+    if not caller.ended.is_set():  # the brain may have hung up by itself
+        caller.tell("chat-message", text="Let's stop there. Goodbye, Riley.")
+    try:
+        await asyncio.wait_for(caller.ended.wait(), 40)
+        print("  the brain ended the call after its goodbye")
+    except TimeoutError:
+        caller.tell("end-call")
+        await asyncio.wait_for(caller.ended.wait(), 25)
+        print("  ended by the caller")
+    for data in caller.messages:
+        if data["type"] == "latency":
+            print("  measured by the agent:", {key: value for key, value in data.items() if key.endswith("Ms") or key == "turnIndex"})
+    print(f"RESULT median reply {statistics.median(waits):.2f}s of {len(waits)}")
+
+
+async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> None:
+    await opening(caller)
+    await caller.agent_finishes()
+    caller.tell("chat-message", text="Tell me in detail about your team, your role and your last quarter. Take your time, in four sentences.")
+    await caller.agent_starts(time.perf_counter() + 0.8)
+    await asyncio.sleep(1.2)
+    began = time.perf_counter()
+    stopped = await caller.say(audio)
+    if must_stop:
+        async with asyncio.timeout(10):
+            while caller.speaking(0.3):
+                await asyncio.sleep(0.01)
+        print(f"RESULT agent went quiet {caller.loud_at[-1] - began:.2f}s after the caller began")
+    else:
+        await asyncio.sleep(2.5)
+        cut = any(data["type"] == "transcript" and data.get("interrupted") for data in caller.messages)
+        print(f"RESULT agent {'was CUT OFF' if cut else 'kept talking'}; audio continued {caller.loud_at[-1] - stopped:.1f}s past the sound")
+    caller.tell("end-call")
+    await asyncio.wait_for(caller.ended.wait(), 30)
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", default="http://127.0.0.1:7860")
+    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit"], default="full")
+    options = parser.parse_args()
+    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": []}[options.scenario]
+    audio = [spoken(line) for line in words]  # before connecting: this blocks
+    caller = Caller(options.base)
+    await caller.connect(minutes=0.75 if options.scenario == "limit" else 10)
+    try:
+        if options.scenario == "full":
+            await full(caller, audio)
+        elif options.scenario == "limit":
+            began = time.perf_counter()
+            await opening(caller)
+            while caller.pc.connectionState == "connected" and time.perf_counter() - began < 70:
+                await asyncio.sleep(0.1)
+            print(f"RESULT call closed after {time.perf_counter() - began:.0f}s; agent last heard at {caller.loud_at[-1] - began:.0f}s")
+        else:
+            await over_the_agent(caller, audio[0], must_stop=options.scenario == "cut")
+    finally:
+        await caller.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

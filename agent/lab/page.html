@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipecat test call</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 62%, transparent); }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 32px 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 0 0 20px; color: var(--soft); }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  button, input { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  button { cursor: pointer; } button:disabled { opacity: .45; cursor: default; }
+  #start { background: #1f6f43; border-color: #1f6f43; color: #fff; }
+  #state { margin-left: auto; font-weight: 600; }
+  #log { border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; min-height: 260px; max-height: 50vh; overflow-y: auto; }
+  #log div { margin: 8px 0; overflow-wrap: anywhere; } #log b { display: inline-block; min-width: 56px; }
+  .note { color: var(--soft); font-size: 14px; }
+  form { display: flex; gap: 8px; margin: 12px 0 24px; } form input { flex: 1; min-width: 0; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); } th:first-child, td:first-child { text-align: left; }
+  th { font-size: 14px; color: var(--soft); font-weight: 500; }
+</style>
+<h1>Pipecat test call</h1>
+<p>You are a salesperson calling Riley, a head of sales. Use headphones for a fair test of interruptions. Nothing is saved.</p>
+<div class="bar">
+  <button id="start">Start call</button><button id="mute" disabled>Mute</button><button id="end" disabled>End call</button>
+  <span id="state" role="status">Not connected</span>
+</div>
+<div id="log" aria-live="polite"><div class="note">The conversation appears here.</div></div>
+<form id="form"><input id="text" aria-label="Message" placeholder="Or type a message" disabled><button id="send" disabled>Send</button></form>
+<table>
+  <thead><tr><th>Reply time (seconds)</th><th>Finished speaking</th><th>Brain</th><th>Voice</th><th>Total</th></tr></thead>
+  <tbody id="times"><tr><td>LiveKit on a laptop, median</td><td>0.95</td><td>3.02</td><td>0.46</td><td>4.65</td></tr><tr><td>LiveKit in production, median</td><td>1.20</td><td>1.84</td><td>0.42</td><td>3.40</td></tr></tbody>
+</table>
+<audio id="audio" autoplay></audio>
+<script>
+const $ = (id) => document.getElementById(id);
+let pc, dc, mic, ping, live = false;
+const state = (text) => { $("state").textContent = text; };
+const line = (who, text, note) => {
+  const row = document.createElement("div");
+  if (who) { const name = document.createElement("b"); name.textContent = who; row.append(name, text); }
+  else { row.className = "note"; row.textContent = text; }
+  if (note) { const extra = document.createElement("span"); extra.className = "note"; extra.textContent = " " + note; row.append(extra); }
+  $("log").append(row); $("log").scrollTop = $("log").scrollHeight;
+};
+// Pipecat's browser message format (RTVI), without its SDK.
+const send = (type, data) => {
+  if (dc?.readyState !== "open") return;
+  dc.send("ping: " + Date.now()); // Pipecat drops a message when its last ping is over 3 s old (a stalled network or tab)
+  dc.send(JSON.stringify({ label: "rtvi-ai", id: crypto.randomUUID(), type, data }));
+};
+const tell = (t, d = {}) => send("client-message", { t, d });
+
+function receive(raw) {
+  let message; try { message = JSON.parse(raw); } catch { return; }
+  if (message.type === "signalling" && message.message?.type === "peerLeft") return hangUp("Call ended");
+  if (message.type === "bot-ready") { state("Waiting for Riley"); tell("begin-opening"); }
+  if (message.type === "bot-started-speaking") state("Riley is speaking");
+  if (message.type === "bot-stopped-speaking") state("Listening");
+  if (message.type === "user-stopped-speaking") state("Thinking");
+  if (message.type === "user-started-speaking") state("Hearing you");
+  if (message.type !== "server-message") return;
+  const data = message.data;
+  if (data.type === "transcript") line(data.role === "user" ? "You" : "Riley", data.text, data.interrupted ? "(interrupted)" : "");
+  if (data.type === "session-ended") hangUp("Call ended");
+  if (data.type === "latency") {
+    const row = $("times").insertRow();
+    [`Turn ${data.turnIndex}`, ...[data.endOfTurnDelayMs, data.llmTtftMs, data.ttsTtfbMs, data.e2eLatencyMs].map((ms) => ms == null ? "–" : (ms / 1000).toFixed(2))]
+      .forEach((value) => { row.insertCell().textContent = value; });
+  }
+}
+
+async function start() {
+  $("start").disabled = true; $("log").replaceChildren(); state("Connecting");
+  while ($("times").rows.length > 2) $("times").deleteRow(2);
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const call = await (await fetch("/lab/start", { method: "POST", body: "{}" })).json();
+    if (!call.token) throw new Error(call.detail ?? "The call could not start");
+    const post = async (method, body) => {
+      const response = await fetch(`/calls/${call.id}/offer`, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${call.token}` }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error((await response.json()).detail ?? "Could not connect");
+      return response.json();
+    };
+    pc = new RTCPeerConnection();
+    pc.addTransceiver(mic.getAudioTracks()[0], { direction: "sendrecv" });
+    pc.ontrack = (event) => { $("audio").srcObject = new MediaStream([event.track]); };
+    pc.onconnectionstatechange = () => { if (["failed", "closed"].includes(pc?.connectionState)) hangUp("Connection lost"); };
+    dc = pc.createDataChannel("chat", { ordered: true });
+    dc.onmessage = (event) => receive(event.data);
+    dc.onopen = () => {
+      ping = setInterval(() => dc.readyState === "open" && dc.send("ping: " + Date.now()), 1000);
+      send("client-ready", { version: "2.0.0", about: { library: "trainertwin-lab" } });
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    if (pc.iceGatheringState !== "complete") await new Promise((done) => { pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done(); setTimeout(done, 2000); });
+    await pc.setRemoteDescription(await post("POST", { sdp: pc.localDescription.sdp, type: "offer" }));
+    live = true; for (const id of ["mute", "end", "text", "send"]) $(id).disabled = false;
+  } catch (error) { hangUp(error.name === "NotAllowedError" ? "Allow the microphone, then try again" : error.message); }
+}
+function hangUp(reason) {
+  clearInterval(ping); mic?.getTracks().forEach((track) => track.stop());
+  const old = pc; pc = undefined; old?.close(); dc = undefined;
+  if (live) line("", reason); live = false; state(reason); $("start").disabled = false; $("mute").textContent = "Mute";
+  for (const id of ["mute", "end", "text", "send"]) $(id).disabled = true;
+}
+$("start").onclick = start;
+$("end").onclick = () => { state("Ending"); tell("end-call"); };
+$("mute").onclick = () => { const track = mic.getAudioTracks()[0]; track.enabled = !track.enabled; $("mute").textContent = track.enabled ? "Mute" : "Unmute"; };
+$("form").onsubmit = (event) => { event.preventDefault(); const text = $("text").value.trim(); if (text) tell("chat-message", { text }); $("text").value = ""; };
+</script>
+</html>
