@@ -1,11 +1,11 @@
 """Takes calls from the web and connects browsers to them.
 
-    POST  /calls              web -> agent, service secret: reserve a call, get its one-call token
+    POST  /calls              web -> agent, service secret: reserve a call, get its token (again, for a call it has)
     POST  /calls/{id}/offer   browser -> agent, call token: start WebRTC (PATCH adds network candidates)
     POST  /calls/{id}/end     web -> agent, service secret
     GET   /health
 
-Calls still share this process. Giving each its own process is the next step (plans/pipecat-migration.md, phase 1).
+Each call runs in its own process (calls.processes). When it ends, for any reason, the web gets its report.
 """
 
 from __future__ import annotations
@@ -14,70 +14,71 @@ import asyncio
 import os
 import secrets
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from loguru import logger
-from pipecat.transports.smallwebrtc.request_handler import (
-    ConnectionMode,
-    IceCandidate,
-    SmallWebRTCPatchRequest,
-    SmallWebRTCRequest,
-    SmallWebRTCRequestHandler,
-)
 
-from calls.call import Call, CallResult
-from calls.settings import CallSettings
-from calls.turn_detector import load as load_turn_models
+from calls.processes import CallProcess
+from calls.report import send_report
+from calls.settings import CallResult, CallSettings
 
-# A reserved call whose browser never arrives gives its place back.
-UNUSED_CALL_SECONDS = 120.0
+LAST_REPORTS_SECONDS = 15.0  # when the server stops
 
-Finished = Callable[[CallSettings, CallResult], Awaitable[None]]
+Finished = Callable[[CallSettings, CallResult], Awaitable[object]]
+
+
+async def report(settings: CallSettings, result: CallResult) -> None:
+    await send_report(settings, result.status, result.transcript)
 
 
 @dataclass
 class Place:
-    call: Call
+    settings: CallSettings
+    process: CallProcess
     token: str = field(repr=False)
-    handler: SmallWebRTCRequestHandler
-    task: asyncio.Task[Any] | None = None
 
 
 class Calls:
-    def __init__(self, *, limit: int, on_finished: Finished | None = None) -> None:
+    def __init__(self, *, limit: int, on_finished: Finished = report) -> None:
         self.limit = limit
         self.places: dict[str, Place] = {}
         self._on_finished = on_finished
-        self._timers: set[asyncio.Task[None]] = set()
+        self._ready: CallProcess | None = None  # one process is kept started, so a call doesn't wait for it
+        self._lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task[None]] = set()
 
-    def reserve(self, settings: CallSettings) -> str:
-        if settings.session_id in self.places:
-            raise HTTPException(409, "This call already exists")
+    async def prepare(self) -> None:
+        async with self._lock:
+            if self._ready is None or not self._ready.alive:
+                process = CallProcess()
+                await process.launch()
+                self._ready = process
+
+    async def reserve(self, settings: CallSettings) -> str:
+        existing = self.places.get(settings.session_id)
+        if existing is not None:
+            return existing.token  # a refreshed page joins the same call again
         if len(self.places) >= self.limit:
             raise HTTPException(503, "No free place for another call")
-
-        async def finished(result: CallResult) -> None:
-            if self._on_finished is not None:
-                await self._on_finished(settings, result)
-
-        place = Place(
-            call=Call(settings, on_finished=finished),
-            token=secrets.token_urlsafe(32),
-            handler=SmallWebRTCRequestHandler(connection_mode=ConnectionMode.SINGLE),
-        )
-        self.places[settings.session_id] = place
-        timer = asyncio.create_task(self._drop_unused(settings.session_id, place))
-        self._timers.add(timer)
-        timer.add_done_callback(self._timers.discard)
+        place = Place(settings=settings, process=CallProcess(), token=secrets.token_urlsafe(32))
+        self.places[settings.session_id] = place  # before any wait: two requests must not both get the last place
+        try:
+            await self.prepare()
+            async with self._lock:
+                if self._ready is not None and self._ready.alive:
+                    place.process, self._ready = self._ready, None
+                else:
+                    await place.process.launch()
+        except Exception as error:
+            del self.places[settings.session_id]
+            logger.exception("A call process did not start")
+            raise HTTPException(503, "The call could not be started") from error
+        place.process.start(settings)
+        self._spawn(self._until_over(place))
+        self._spawn(self.prepare())
         return place.token
-
-    async def _drop_unused(self, call_id: str, place: Place) -> None:
-        await asyncio.sleep(UNUSED_CALL_SECONDS)
-        if place.task is None and self.places.get(call_id) is place:
-            logger.warning("Call {} was never joined", call_id)
-            del self.places[call_id]
 
     def joined_by(self, call_id: str, authorization: str | None) -> Place:
         place = self.places.get(call_id)
@@ -87,37 +88,63 @@ class Calls:
             raise HTTPException(404, "This call is no longer available")
         return place
 
-    async def offer(self, call_id: str, place: Place, request: SmallWebRTCRequest) -> dict[str, str] | None:
-        async def start(connection: Any) -> None:
-            place.task = asyncio.create_task(self._run(call_id, place, connection))
-
-        return await place.handler.handle_web_request(request, start)
-
-    async def _run(self, call_id: str, place: Place, connection: Any) -> None:
-        try:
-            await place.call.run(connection)
-        except Exception:
-            logger.exception("Call {} failed", call_id)
-        finally:
-            await place.handler.close()
-            if self.places.get(call_id) is place:
-                del self.places[call_id]
-
     async def end(self, call_id: str) -> bool:
+        """Answers at once; the agent first finishes the sentence it is speaking."""
         place = self.places.get(call_id)
-        if place is None:
+        if place is None or not place.process.alive:
             return False
-        if place.task is None:
-            del self.places[call_id]
-        else:
-            await place.call.end_after_goodbye()
+        self._spawn(self._ask_to_end(place))
         return True
 
+    async def _ask_to_end(self, place: Place) -> None:
+        try:
+            await place.process.ask("end")
+        except HTTPException as error:
+            if error.status_code == 504:  # it no longer listens
+                await place.process.close(grace=5)
 
-def create_app(*, on_finished: Finished | None = None) -> FastAPI:
-    load_turn_models()
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    async def close(self) -> None:
+        processes = [place.process for place in self.places.values()]
+        if self._ready is not None:
+            processes.append(self._ready)
+        await asyncio.gather(*(process.close() for process in processes))
+        try:
+            async with asyncio.timeout(LAST_REPORTS_SECONDS):
+                while self._tasks:
+                    await asyncio.gather(*self._tasks, return_exceptions=True)
+        except TimeoutError:
+            logger.error("Stopped before every report was delivered")
+
+    async def _until_over(self, place: Place) -> None:
+        await place.process.finished.wait()
+        result = place.process.result
+        logger.info("Call {} is over: {} ({}), {} lines", place.settings.session_id, result.status, result.reason, len(result.transcript))
+        self._spawn(self._on_finished(place.settings, result))
+        await place.process.over.wait()
+        self.places.pop(place.settings.session_id, None)
+
+    def _spawn(self, work: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+
+        def done(finished: asyncio.Task[None]) -> None:
+            self._tasks.discard(finished)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.opt(exception=finished.exception()).error("A background task of the call server failed")
+
+        task.add_done_callback(done)
+
+
+def create_app(*, on_finished: Finished = report) -> FastAPI:
     calls = Calls(limit=int(os.getenv("MAX_CALLS", "4")), on_finished=on_finished)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await calls.prepare()
+        yield
+        await calls.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.calls = calls
 
     def from_web(authorization: str | None) -> None:
@@ -133,7 +160,7 @@ def create_app(*, on_finished: Finished | None = None) -> FastAPI:
     @app.post("/calls", status_code=201)
     async def create(settings: CallSettings, authorization: str | None = Header(None)) -> dict[str, str]:
         from_web(authorization)
-        return {"id": settings.session_id, "token": calls.reserve(settings)}
+        return {"id": settings.session_id, "token": await calls.reserve(settings)}
 
     @app.post("/calls/{call_id}/offer")
     async def offer(call_id: str, request: Request, authorization: str | None = Header(None)):
@@ -142,15 +169,13 @@ def create_app(*, on_finished: Finished | None = None) -> FastAPI:
         known = {key: body[key] for key in ("sdp", "type", "pc_id", "restart_pc") if body.get(key) is not None}
         if not isinstance(known.get("sdp"), str) or known.get("type") != "offer":
             raise HTTPException(400, "An SDP offer is required")
-        return await calls.offer(call_id, place, SmallWebRTCRequest(**known))
+        return await place.process.ask("offer", request=known)
 
     @app.patch("/calls/{call_id}/offer")
     async def candidates(call_id: str, request: Request, authorization: str | None = Header(None)) -> dict[str, bool]:
         place = calls.joined_by(call_id, authorization)
         body = await request.json()
-        await place.handler.handle_patch_request(
-            SmallWebRTCPatchRequest(pc_id=body["pc_id"], candidates=[IceCandidate(**item) for item in body["candidates"]])
-        )
+        await place.process.ask("candidates", pc_id=body["pc_id"], candidates=body["candidates"])
         return {"ok": True}
 
     @app.post("/calls/{call_id}/end")

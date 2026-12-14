@@ -4,6 +4,7 @@
     uv run python lab/caller.py --scenario mhm   says "mm-hm" over the agent, which must keep talking
     uv run python lab/caller.py --scenario cut   talks over the agent, which must stop
     uv run python lab/caller.py --scenario limit a 45-second call: the agent must say goodbye, then hang up
+    uv run python lab/caller.py --scenario refresh   the page is reloaded mid-call: the conversation must go on
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import httpx
 import numpy as np
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, MediaStreamError
 from av import AudioFrame, AudioResampler
 
@@ -78,12 +79,14 @@ class Microphone(AudioStreamTrack):
 
 class Caller:
     def __init__(self, base: str) -> None:
-        self.base, self.mic, self.pc = base, Microphone(), RTCPeerConnection()
+        # Without its default public address lookup, which adds 5 s to every connection.
+        self.base, self.mic, self.pc = base, Microphone(), RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.loud_at: list[float] = []
         self.messages: list[dict] = []
         self.ready, self.ended = asyncio.Event(), asyncio.Event()
 
-    async def connect(self, minutes: float = 10, turns: str = "own") -> None:
+    async def connect(self, minutes: float = 10, turns: str = "own", call: dict | None = None) -> None:
+        """`call`: one that is already running, as after a page refresh."""
         self.pc.addTransceiver(self.mic, direction="sendrecv")
         self.channel = self.pc.createDataChannel("chat", ordered=True)
 
@@ -112,7 +115,7 @@ class Caller:
 
         await self.pc.setLocalDescription(await self.pc.createOffer())
         async with httpx.AsyncClient(base_url=self.base, timeout=30) as http:
-            call = (await http.post("/lab/start", json={"minutes": minutes, "turns": turns})).raise_for_status().json()
+            self.call = call = call or (await http.post("/lab/start", json={"minutes": minutes, "turns": turns})).raise_for_status().json()
             answer = await http.post(
                 f"/calls/{call['id']}/offer", headers={"Authorization": f"Bearer {call['token']}"},
                 json={"sdp": self.pc.localDescription.sdp, "type": "offer"},
@@ -227,6 +230,28 @@ async def short_answers(caller: Caller, audio: list[np.ndarray]) -> None:
         print(f"  reply after {await caller.agent_starts(stopped) - stopped:.2f}s", flush=True)
 
 
+async def refresh(caller: Caller, audio: list[np.ndarray]) -> None:
+    """Reloads the page mid-call, then answers a multiple-choice question."""
+    await opening(caller)
+    await caller.agent_finishes()
+    print(f"  reply after {await caller.agent_starts(stopped := await caller.say(audio[0])) - stopped:.2f}s")
+    await caller.agent_finishes()
+    again, began = Caller(caller.base), time.perf_counter()
+    await again.connect(call=caller.call)
+    print(f"  rejoined in {time.perf_counter() - began:.2f}s; the old page was told: {[m['type'] for m in caller.messages if m['type'].startswith('session')]}")
+    again.tell("begin-opening")  # a reloaded page sends it again
+    await asyncio.sleep(4)
+    print(f"  {'SPOKE AGAIN by itself' if again.loud_at else 'the agent waited to be spoken to'}")
+    print(f"  reply after {await again.agent_starts(stopped := await again.say(audio[1])) - stopped:.2f}s", flush=True)
+    await again.agent_finishes()
+    again.tell("mcq-submission", submitted=True, questionId="q1", optionId="b", optionText="Six months")
+    await again.agent_starts(time.perf_counter() + 0.5)
+    await again.agent_finishes()
+    again.tell("end-call")
+    await asyncio.wait_for(again.ended.wait(), 30)
+    await again.close()
+
+
 async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> None:
     await opening(caller)
     await caller.agent_finishes()
@@ -251,10 +276,10 @@ async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:7860")
-    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short"], default="full")
+    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short", "refresh"], default="full")
     parser.add_argument("--turns", choices=["own", "flux"], default="own")
     options = parser.parse_args()
-    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."]}[options.scenario]
+    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "refresh": LINES[:2], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."]}[options.scenario]
     audio = [spoken(line) for line in words]  # before connecting: this blocks
     caller = Caller(options.base)
     await caller.connect(minutes=0.75 if options.scenario == "limit" else 10, turns=options.turns)
@@ -267,6 +292,8 @@ async def main() -> None:
             while caller.pc.connectionState == "connected" and time.perf_counter() - began < 70:
                 await asyncio.sleep(0.1)
             print(f"RESULT call closed after {time.perf_counter() - began:.0f}s; agent last heard at {caller.loud_at[-1] - began:.0f}s")
+        elif options.scenario == "refresh":
+            await refresh(caller, audio)
         elif options.scenario in ("pause", "short"):
             await (pauses if options.scenario == "pause" else short_answers)(caller, audio)
         else:

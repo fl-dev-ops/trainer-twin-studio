@@ -3,7 +3,7 @@
     cd agent && PYTHONPATH=src uv run python -m calls.turn_model   (once)
     cd agent && uv run python lab/lab.py      then open http://localhost:7860
 
-Nothing is saved: no database, webhook, recording or traces. Stands in for the studio, as chat/scripts/check-text-roleplay.ts
+Nothing is saved: no database, recording or traces; reports and usage are only printed. Stands in for the studio, as chat/scripts/check-text-roleplay.ts
 does. Needs agent/.env (DEEPGRAM_API_KEY, TTS_*) and chat/.env.local (model gateway keys). Model calls cost real money.
 """
 
@@ -37,7 +37,7 @@ ORG = "pipecat-lab"
 
 load_dotenv(AGENT / ".env", override=True)
 SECRET = secrets.token_hex(24)  # only for this run
-os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1")
+os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1", WEB_URL=f"http://127.0.0.1:{PORT}")
 sys.path.insert(0, str(AGENT / "src"))
 
 from calls.server import create_app  # noqa: E402
@@ -122,7 +122,23 @@ async def start(request: Request) -> dict[str, str]:
         voice=str(body.get("voice") or ""), hold_opening=True, ends_at=time.time() + minutes * 60,
         turn_detector="flux" if body.get("turns") == "flux" else "own",
     )
-    return {"id": call_id, "token": app.state.calls.reserve(settings)}
+    return {"id": call_id, "token": await app.state.calls.reserve(settings)}
+
+
+@app.post("/api/sessions/webhook")
+async def webhook(request: Request) -> dict:
+    body = await request.json()
+    print(f"[report] {body['session_id']} {body['status']}, {len(body['transcript'])} lines", flush=True)
+    for line in body["transcript"]:
+        print(f"[report]   {line['role']}: {line['text'][:100]}", flush=True)
+    return {"ok": True}
+
+
+@app.post("/api/internal/usage")
+async def usage(request: Request) -> dict:
+    body = await request.json()
+    print(f"[usage] {body['sessionId']} " + ", ".join(f"{item['model']} {item['metric']}={item['value']:.1f}" for item in body["totals"]), flush=True)
+    return {"ok": True}
 
 
 @app.post("/api/copilot/studio")
@@ -139,7 +155,7 @@ async def studio(request: Request) -> dict:
     if action == "recordTurnEvidence":
         return {"ok": True}
     if action == "finishSession":
-        asyncio.get_running_loop().create_task(app.state.calls.end(call_id))
+        await app.state.calls.end(call_id)
         return {"ok": True}
     if action == "getSessionContext":
         return {

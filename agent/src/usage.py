@@ -13,7 +13,6 @@ import time
 from typing import Any
 
 import aiohttp
-from livekit import rtc
 
 logger = logging.getLogger(__name__)
 
@@ -25,13 +24,18 @@ POST_TIMEOUT_S = 5.0
 
 def _is_learner(participant: Any) -> bool:
     # Egress/agent/SIP participants must not count as conversation time.
+    from livekit import rtc  # here, so a Pipecat call does not load LiveKit
+
     return getattr(participant, "kind", rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD) == (
         rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
     )
 
 
 class UsageReporter:
-    def __init__(self, *, session_id: str, stream_id: str, url: str, secret: str) -> None:
+    def __init__(
+        self, *, session_id: str, stream_id: str, url: str, secret: str, connection: tuple[str, str] = ("livekit", "room")
+    ) -> None:
+        self.connection = connection  # (provider, model) that connected time is counted under
         self.session_id = session_id
         self.stream_id = stream_id
         self.url = url
@@ -69,9 +73,14 @@ class UsageReporter:
             key = (provider, model, metric)
             self.totals[key] = self.totals.get(key, 0.0) + float(value or 0)
 
+    def add(self, key: Key, value: float) -> None:
+        self.totals[key] = self.totals.get(key, 0.0) + value
+
     def participants_changed(self, room: Any) -> None:
         """Conversation clock runs only while a learner is in the room."""
-        present = any(_is_learner(p) for p in room.remote_participants.values())
+        self.learner_present(any(_is_learner(p) for p in room.remote_participants.values()))
+
+    def learner_present(self, present: bool) -> None:
         now = time.monotonic()
         if present and self._present_since is None:
             self._present_since = now
@@ -89,7 +98,7 @@ class UsageReporter:
         async with self._lock:  # loop + final flush never post concurrently (server cursor relies on it)
             connected = self.connected_seconds()
             if connected > 0:
-                self.totals[("livekit", "room", "connected_seconds")] = round(connected, 3)
+                self.totals[(*self.connection, "connected_seconds")] = round(connected, 3)
             snapshot = {k: v for k, v in self.totals.items() if v > 0}
             if not snapshot or snapshot == self._sent:
                 return True

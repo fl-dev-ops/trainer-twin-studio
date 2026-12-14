@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import os
 from base64 import b64encode
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+MAX_MESSAGE = 4 * 1024 * 1024  # longest line between the server and a call's process
+
+
+@dataclass
+class CallResult:
+    """What a finished call hands over (the web's session webhook takes status and transcript)."""
+
+    status: str = "ABANDONED"
+    transcript: list[dict[str, Any]] = field(default_factory=list)
+    reason: str = ""
 
 
 class CallSettings(BaseModel):

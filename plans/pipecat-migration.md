@@ -69,8 +69,19 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
 
 - Done: call server with tokens and a limit, pipeline, held opening, typed messages, interruptions, goodbye on time limit
   and silence, hang-up by learner or brain, transcript, latency line, voice fallback.
-- Left: one process per call, code/choice/whiteboard answers, screen observer, usage, webhook, 30 s rejoin after a page
-  refresh, removing LiveKit. Silence rules are tested without a live call only.
+- Done: one process per call with a memory limit (`MAX_CALL_MEMORY_MB`, default 1024), one process kept ready, rejoin
+  within 30 s, code/choice/whiteboard answers, usage every 10 s, end-of-call webhook with retries.
+- Left: the interrupted sentence in the transcript (below), and the screen observer, built with the web's screen share.
+  LiveKit leaves `agent/` after `web/` has moved. Silence rules and whiteboard/code answers have unit tests only.
+
+**One process per call, measured on the Mac Mini (2026-12-14).** The server itself uses about 70 MB and stays there after
+10 calls. A waiting process uses about 210 MB, a call at most 245 MB in these short calls. Four calls at once all heard
+the opening within 3.6 s; a fifth was refused. Killing one process left the other three talking, and the web still got
+a report for it. A closed tab frees its place after 30 s. Stopping the server ends its calls and sends their reports.
+If the server process itself is killed, reports of running calls are lost; phase 4 must cover that.
+
+**Interrupted sentences.** Pipecat writes a sentence into the transcript once it has been played to the end, so a sentence
+the learner cuts off is missing. LiveKit keeps the part that was heard. Fix before the gate.
 
 Laptop, scripted caller, one role play, 16 turns. The LiveKit column is the 30-day laptop median from Langfuse, real calls
 with other content, so it is a guide and not a fair test:
@@ -88,6 +99,11 @@ Learned:
 
 - Pipecat sets aside a browser message when its last keep-alive ping is over 3 s old, and may never deliver it. Our
   client must send a ping right before each message (the test page does).
+- The opening is slow because of `chat/`, not LiveKit. Production, 114 calls: about 6 s pass before the first model call
+  (later turns 0.8 s). (1) `/internal/sessions` (`chat/agent/channels/openai-compat.ts`) says "ready" but creates nothing;
+  eve's `from(sessionId).create()` would do the setup (about 2.7 s) while the learner still waits. (2) The first turn makes
+  six studio lookups one after another, four of them the same `getSessionContext` (about 2.2 s). Not fixed: Surya chose to
+  leave it for now. It would help LiveKit calls too.
 - If the brain fails a request, or Deepgram's connection stalls, the learner hears nothing. Decide on a spoken line
   before production.
 
@@ -98,6 +114,8 @@ Learned:
 1. **Server:** `lib/voice.ts` replaces `lib/livekit.ts` (start a call, end a call). `session-activation`, `session-close`,
    public calls and the workflows use it.
 2. **Database:** add `voiceHost` (which agent server has the call). Keep the LiveKit columns so old sessions still open.
+   A refreshed page needs its call token again: `POST /calls` with the same session returns the same one. The page must
+   handle `session-moved` (the call was opened in another tab).
 3. **Logins that used the LiveKit token:** whiteboard upload and evaluation check the browser session token instead, and
    `WHITEBOARD_EVALUATION_SIGNING_SECRET` becomes required.
 4. **One shared call client** for all three screens: connect, mic, camera, screen, captions, agent state, messages. Today
@@ -170,8 +188,8 @@ production before this,** because 1080p video is required.
    one. Pipecat's two-word rule is simpler. Test early, in phase 1.
 2. **Background voices.** Krisp BVC comes with LiveKit Cloud. Pipecat has free RNNoise, which reduces noise but not
    other people talking; Krisp needs its own licence.
-3. **Page refresh.** SmallWebRTC recovers from a network drop, but a refreshed page is a new connection. We start a new
-   pipeline for the same session; the brain already holds the history. Transcript and audio must be joined.
+3. **Page refresh.** Works: a refreshed page gets a new pipeline in the same call, with one transcript. The audio recording
+   must be joined too (phase 4).
 4. **Distance.** LiveKit has servers worldwide; we will have one location.
 5. **Operations.** Crashes, capacity, TURN and deploys become ours.
 

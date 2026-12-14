@@ -22,6 +22,7 @@ dependencies = [
     "pipecat-ai[deepgram,openai,silero,tracing,webrtc,webrtc-video]==1.18.0",
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    "psutil>=7.0",
 ]
 
 [dependency-groups]
