@@ -203,3 +203,14 @@ test("one pair is a plain $and; several are an $or of pairs", () => {
     $or: [{ $and: [{ agentSlug: "a" }, { agentVersion: 1 }] }, { $and: [{ agentSlug: "b" }, { agentVersion: 2 }] }],
   });
 });
+
+test("a package without items is stored without touching the vector store", async () => {
+  const service = MainCollectionService as unknown as { getCollection: () => Promise<unknown> };
+  const working = service.getCollection;
+  service.getCollection = async () => { throw new Error("Chroma is read-only"); };
+  try {
+    expect(await MainCollectionService.writeSkillItems("org", "package-empty", "hesitation", [], "empty-1")).toBe(0);
+  } finally {
+    service.getCollection = working;
+  }
+});

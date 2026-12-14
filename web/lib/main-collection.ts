@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Collection, EmbeddingFunction, Where } from "chromadb";
+import { ChromaNotFoundError, type Collection, type EmbeddingFunction, type Where } from "chromadb";
 import { unstable_cache, revalidateTag } from "next/cache";
 import { ChromaTenantService } from "@/lib/chroma-tenant";
 import { embedTexts } from "@/lib/knowledge";
@@ -312,13 +312,18 @@ export class MainCollectionService {
     if (cached) return cached;
     const client = await ChromaTenantService.getClient(orgId);
 
-    const collection = await client.getOrCreateCollection({
-      name: this.COLLECTION_NAME,
-      embeddingFunction: openRouterEmbeddings,
-      configuration: {
-        hnsw: { space: "cosine", ef_construction: 200, ef_search: 200, max_neighbors: 24 },
-      },
-    });
+    // Open first, create only when missing: getOrCreate counts as a write, which a read-only Chroma refuses.
+    const collection = await client.getCollection({ name: this.COLLECTION_NAME, embeddingFunction: openRouterEmbeddings })
+      .catch((error: unknown) => {
+        if (!(error instanceof ChromaNotFoundError)) throw error;
+        return client.getOrCreateCollection({
+          name: this.COLLECTION_NAME,
+          embeddingFunction: openRouterEmbeddings,
+          configuration: {
+            hnsw: { space: "cosine", ef_construction: 200, ef_search: 200, max_neighbors: 24 },
+          },
+        });
+      });
     collectionCache.set(orgId, collection);
     return collection;
   }
@@ -563,6 +568,8 @@ export class MainCollectionService {
     const count = imported
       ? await this.writeScenarioItems(orgId, `skill:${indexScope}`, scenarioId, 1, items, skillVersionId, indexScope, imported.embeddings)
       : await this.writeScenarioItems(orgId, `skill:${indexScope}`, scenarioId, 1, items, skillVersionId, indexScope);
+    // Nothing to index: don't make the package depend on the vector store.
+    if (count === 0) return 0;
     const indexed = await this.skillItemCount(orgId, skillVersionId, indexScope);
     if (indexed !== count) throw new Error(`Skill index count mismatch: expected ${count}, found ${indexed}`);
     return count;
