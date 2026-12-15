@@ -42,7 +42,7 @@ export default defineDynamic(async (ctx) => {
     const clientTools = (attributes.clientTools ?? "").split(",").filter(Boolean);
     const specs = await loadSessionContext(orgId, attributes.sessionId, attributes.agentSlug, attributes.personaSlug, mode, clientTools, runtime)
       .catch(() => null);
-    if (!specs?.twin?.inline) return null;
+    if (!specs?.twin?.inline || specs.debrief) return null;
     // Warm the vector store connection and embeddings during the countdown. Best effort.
     void studioFetch(orgId, { action: "searchScenarioItems", agentSlug: specs.agentSlug, query: "warm up", role: "trainer", limit: 1, sessionId: attributes.sessionId }, undefined, runtime)
       .catch(() => {});

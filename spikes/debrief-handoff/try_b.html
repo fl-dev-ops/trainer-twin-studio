@@ -1,0 +1,92 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Try the debrief handoff</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:720px;margin:40px auto;padding:0 20px}h1{font-size:24px;margin:0 0 4px}
+.card{border:1px solid #8885;border-radius:12px;padding:18px;margin:18px 0}.who{display:flex;gap:14px;align-items:center}
+.face{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:600;background:#47617d;flex:none}.face.coach{background:#8a4b2c}.face.speaking{outline:3px solid #2f9e6e;outline-offset:3px}
+#name{font-weight:600;font-size:18px}#status{opacity:.75}button{font:inherit;padding:9px 16px;border-radius:8px;border:1px solid #8888;cursor:pointer;margin-right:8px}button:disabled{opacity:.45;cursor:default}
+#start{background:#1f6f4f;color:#fff;border:0}#turns p{margin:8px 0}#turns h2{font-size:15px;margin:18px 0 4px}label{display:block;margin-top:12px}.err{color:#c0392b}
+</style>
+<h1>Role play, then debrief</h1>
+<div>You are Sam from Brightdesk, selling scheduling software to a dental clinic. Say goodbye to finish the call, or press End role play.</div>
+<div class="card"><div class="who"><div class="face" id="face">DB</div><div><div id="name">Daniel Brooks, the client</div><div id="status" role="status">Ready when you are</div></div></div>
+<p><button id="start">Start call</button><button id="end" disabled>End role play</button><button id="leave" disabled>Leave</button></p>
+<label><input type="checkbox" id="noTwin"> Pretend the coach can't join</label></div>
+<div id="turns" aria-live="polite"></div>
+<script src="/livekit.js"></script>
+<script>
+const $ = id => document.getElementById(id), L = LivekitClient, wait = ms => new Promise(r => setTimeout(r, ms));
+let room, sid, stage = "idle", persona, coach, poll, leftAt = 0;
+const post = (path, body) => fetch(path, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body || {})});
+const log = (event, more) => post("/try/log", {sid, event, ...more}).catch(() => {});
+const status = (text, bad) => { $("status").textContent = text; $("status").className = bad ? "err" : ""; };
+const send = (msg, to) => room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(msg)), {reliable: true, destinationIdentities: [to.identity]});
+async function until(fn, ms) { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (fn()) return true; return false; }
+
+$("start").onclick = async () => {
+  $("start").disabled = true; $("turns").textContent = ""; persona = coach = null; leftAt = 0; stage = "roleplay";
+  $("face").textContent = "DB"; $("face").className = "face"; $("name").textContent = "Daniel Brooks, the client"; status("Calling…");
+  try {
+    const r = await post("/try/start"); if (!r.ok) throw new Error("The test server could not start the call");
+    const call = await r.json(); sid = call.sid;
+    room = new L.Room();
+    room.on(L.RoomEvent.TrackSubscribed, t => { if (t.kind === "audio") document.body.append(t.attach()); });
+    room.on(L.RoomEvent.TrackUnsubscribed, t => t.detach().forEach(e => e.remove()));
+    room.on(L.RoomEvent.ParticipantConnected, joined);
+    room.on(L.RoomEvent.ParticipantAttributesChanged, (_c, p) => speaking(p));
+    room.on(L.RoomEvent.DataReceived, (data, p) => {
+      let m; try { m = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
+      if (m.type === "session-ended" && p) p.ended = true;
+    });
+    room.on(L.RoomEvent.Disconnected, () => { if (stage === "closing") over("Debrief finished"); else if (stage !== "over") over("The call dropped", true); });
+    await room.connect(call.url, call.token);
+    room.remoteParticipants.forEach(joined);
+    await room.localParticipant.setMicrophoneEnabled(true); await room.startAudio().catch(() => {});
+    $("end").disabled = $("leave").disabled = false; poll = setInterval(refresh, 700);
+    if (!await until(() => persona || stage === "over", 30000)) over("Daniel never joined", true);
+  } catch (e) { over(e.name === "NotAllowedError" ? "Allow the microphone, then start again" : e.message, true); }
+};
+function joined(p) {
+  if (!p.isAgent) return;
+  if (!persona) { persona = p; status("On the call"); } else if (p !== persona) coach = p;
+  log("joined", {who: p === persona ? "persona" : "coach"});
+}
+function speaking(p) {
+  const s = p.attributes["lk.agent.state"], shown = ["debrief", "closing"].includes(stage) ? coach : persona;
+  if (p === coach && s === "speaking" && leftAt) { log("coach speaks", {silenceMs: Date.now() - leftAt}); leftAt = 0; }
+  if (p !== shown || stage === "over") return;
+  $("face").classList.toggle("speaking", s === "speaking");
+  if (stage !== "handoff") status({speaking: "Speaking", thinking: "Thinking…", listening: "Listening"}[s] || "On the call");
+}
+// Daniel only leaves once the coach is in the room. If the coach doesn't come, the call simply ends.
+async function handoff(why) {
+  if (stage !== "roleplay" || !persona) return;
+  stage = "handoff"; $("end").disabled = true; log("handoff", {why});
+  if (!$("noTwin").checked) post(`/try/${sid}/twin`).catch(() => {});
+  const here = await until(() => coach, 5000);
+  if (stage !== "handoff") return;
+  await send({type: "end-call", speak: why === "hang-up"}, persona);
+  await until(() => persona.ended || !room.remoteParticipants.has(persona.identity), 25000);
+  if (stage !== "handoff") return;
+  leftAt = Date.now(); log("persona left", {coachHere: here});
+  if (!here) return over("Daniel has left. Your coach couldn't join, so you would go straight to your report.");
+  stage = "debrief"; $("face").textContent = "MC"; $("face").className = "face coach"; $("name").textContent = "Maya Cole, your coach"; status("Joining…");
+  await send({type: "begin-opening"}, coach);
+}
+async function refresh() {
+  const r = await fetch(`/try/${sid}`).catch(() => null); if (!r?.ok || stage === "over") return;
+  const s = await r.json(); show(s);
+  if (s.roleplayDone && stage === "roleplay") handoff("hang-up");
+  if (s.debriefDone && stage === "debrief") { stage = "closing"; await send({type: "end-call", speak: true}, coach); await until(() => coach.ended, 25000); if (stage === "closing") over("Debrief finished"); }
+}
+function show(s) {
+  $("turns").replaceChildren(...[["Role play", "Daniel", s.roleplay], ["Debrief", "Maya", s.debrief]].flatMap(([title, who, turns]) => turns.length ? [Object.assign(document.createElement("h2"), {textContent: title}), ...turns.flatMap(t => [["You", t.inputKind === "learner" && t.heard], [who, t.reply]]).filter(x => x[1]).map(([n, text]) => { const p = document.createElement("p"), b = document.createElement("b"); b.textContent = n + ": "; p.append(b, text); return p; })] : []));
+}
+function over(text, bad) {
+  if (stage === "over") return;
+  stage = "over"; clearInterval(poll); status(text, bad); $("face").classList.remove("speaking"); log("over", {text});
+  if (sid) post(`/try/${sid}/close`).catch(() => {});
+  room?.disconnect(); $("start").disabled = false; $("start").textContent = "Start a new call"; $("end").disabled = $("leave").disabled = true;
+}
+$("end").onclick = () => handoff("button"); $("leave").onclick = () => over("You left the call");
+addEventListener("pagehide", () => { if (sid && stage !== "over") navigator.sendBeacon(`/try/${sid}/close`); });
+</script></html>

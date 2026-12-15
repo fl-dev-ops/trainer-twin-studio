@@ -468,6 +468,17 @@ async def entrypoint(ctx: agents.JobContext) -> None:
 
     ctx.add_shutdown_callback(cancel_deadline)
 
+    async def hand_over(text: str) -> None:
+        """SPIKE, approach A: let the current line finish, take the next voice, pass the brain its message."""
+        if active_session is None:
+            return
+        await wait_for_goodbye(active_session)
+        active_session.tts._wrapped_tts.update_voice(str(metadata.get("next_voice") or ""))
+        await ctx.room.local_participant.publish_data(
+            json.dumps({"type": "handed-over"}).encode("utf-8"), reliable=True
+        )
+        submit_user_input(text)
+
     def submit_user_input(text: str) -> None:
         if anonymous or not input_allowed():
             return
@@ -500,6 +511,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
             return
         if msg_type == "begin-opening":
             opening_release.set()
+        elif msg_type == "hand-over":
+            asyncio.create_task(hand_over(str(msg.get("text") or "")))
         elif msg_type == "chat-message":
             text = str(msg.get("text") or "").strip()
             if text:
@@ -640,6 +653,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         if not input_allowed():
             return
         for p in ctx.room.remote_participants.values():
+            if p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT:
+                continue  # SPIKE, approach B: the agent being replaced may still be here
             participant_identity = p.identity
             break
         if participant_identity:
@@ -676,6 +691,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         "webhook_url": webhook_url,
         "participant_identity": participant_identity,
         "session": session,
+        "keep_room": metadata.get("keep_room") is True,
     }
 
     # Live usage: STT/TTS seconds + conversation time, posted every ~10s (LLM tokens come from chat).
@@ -828,6 +844,10 @@ async def on_session_end(ctx: agents.JobContext) -> None:
     }
 
     await post_completion_webhook(webhook_url, payload)
+
+    if state.get("keep_room"):
+        # SPIKE, approach B: another agent is taking over in this room.
+        return
 
     try:
         await ctx.api.room.delete_room(api.DeleteRoomRequest(room=ctx.room.name))

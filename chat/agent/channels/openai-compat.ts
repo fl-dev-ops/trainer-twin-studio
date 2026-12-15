@@ -31,6 +31,27 @@ const EVIDENCE_HEARD: Record<string, string> = {
  * - On HTTP abort (learner barge-in), triggers cooperative session cancellation.
  */
 
+/**
+ * SPIKE, approach A (one voice agent): the call's current agent has changed. From this message on, the call's turns go
+ * to its linked debrief session, which is a conversation of its own in eve.
+ * shortcut: kept in memory; the real one is saved on the call in web, so a restart or a second instance knows it too.
+ */
+const HANDOVER_SIGNAL = "__TRAINERTWIN_HANDOVER__";
+const onStage = new Map<string, string>();
+
+function routeToStage(request: Request, body: ChatCompletionBody | null): Request {
+  const id = request.headers.get("x-trainertwin-session-id")?.trim();
+  if (!id) return request;
+  const last = [...(body?.messages ?? [])].reverse().find((m) => m.role === "user");
+  if (last && contentToText(last.content).trim() === HANDOVER_SIGNAL) onStage.set(id, `${id}-debrief`);
+  const stage = onStage.get(id);
+  if (!stage) return request;
+  const headers = new Headers(request.headers);
+  headers.set("x-trainertwin-session-id", stage);
+  headers.delete("x-trainertwin-agent-slug");
+  return new Request(request.url, { headers, signal: request.signal });
+}
+
 const USER_INACTIVE_SIGNAL = "__TRAINERTWIN_USER_INACTIVE__";
 /** Calibration: the trainer pressed "Feels off" on the twin's reply (the page sends it as their message). */
 const isFeelsOff = (text: string) => /^feels? off$/.test(text.toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim());
@@ -132,7 +153,7 @@ function mapLatestMessage(messages: ChatMessage[]): string | null {
   const text = contentToText(latest.content).trim();
   if (!text) return null;
   // LiveKit transport control messages become explicit internal events for Eve.
-  if (text === "session-start") return "[OPENING] Generate the session opening.";
+  if (text === "session-start" || text === HANDOVER_SIGNAL) return "[OPENING] Generate the session opening.";
   if (text === USER_INACTIVE_SIGNAL) return USER_INACTIVE_EVENT;
 
   let previousTurnIndex = -1;
@@ -175,7 +196,9 @@ export default defineChannel({
       }
       return Response.json({ ready: true, sessionId, existing: Boolean(await resolveSession(sessionId)) });
     }),
-    POST("/v1/chat/completions", async (request, { from, waitUntil }) => {
+    POST("/v1/chat/completions", async (incoming, { from, waitUntil }) => {
+      const body = (await incoming.json().catch(() => null)) as ChatCompletionBody | null;
+      const request = routeToStage(incoming, body);
       // Only callers holding the service secret (the voice agent, the studio: Basic orgId:secret). The org comes from
       // that, never from a header anyone could send (it ran the model for any org without a secret).
       const principal = studioPrincipal(request);
@@ -188,7 +211,6 @@ export default defineChannel({
         return Response.json({ error: "x-thinking-budget must be -1 or a non-negative safe integer" }, { status: 400 });
       }
 
-      const body = (await request.json().catch(() => null)) as ChatCompletionBody | null;
       const runtimeSessionId = request.headers.get("x-trainertwin-session-id")?.trim();
       const runtimeToken = request.headers.get("x-trainertwin-runtime-token")?.trim();
       let anonymous = false;
