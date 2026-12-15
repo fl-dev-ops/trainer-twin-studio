@@ -23,7 +23,7 @@ After it returns, say one short goodbye only if this reply has not already said 
     if (!orgId || !sessionId) throw new Error("No session attached to this conversation");
     console.info("[TOOL:end_call]", { sessionId, outcome: input.outcome });
     await studioFetch(orgId, { action: "finishSession", sessionId, speak: true });
-    // LiveKit EndCallTool: this is the tool reply the model may turn into one goodbye. It is not a line to read out.
+    // The tool reply the model may turn into one goodbye (the call ends after it). It is not a line to read out.
     return {
       status: "ended",
       outcome: input.outcome,

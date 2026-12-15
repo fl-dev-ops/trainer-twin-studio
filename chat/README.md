@@ -2,17 +2,17 @@
 
 An eve agent that IS the interview trainer's brain: persona-faithful conversation
 logic, style retrieval, workspace tools, and session grounding live here. Transports
-(LiveKit voice, chat UIs) are thin shells that relay messages and execute workspace
+(the Pipecat voice agent, chat UIs) are thin shells that relay messages and execute workspace
 tool calls on the learner's screen.
 
 ## Architecture
 
 ```text
 ┌──────────────────┐   OpenAI chat-completions    ┌──────────────────────────┐
-│ LiveKit transport │ ──POST /v1/chat/completions──▶│  THIS eve agent (brain)  │
-│ (python, voice)   │ ◀─ SSE: text + tool_calls ─── │  move → style → speak    │
-│ executes workspace│                               │                          │
-│ tool calls (RPC)  │                               │ tools/search_style       │
+│ Pipecat voice     │ ──POST /v1/chat/completions──▶│  THIS eve agent (brain)  │
+│ agent (python)    │ ◀─ SSE: text + tool_calls ─── │  move → style → speak    │
+│ the page executes │                               │                          │
+│ workspace tools   │                               │ tools/search_style       │
 └──────────────────┘                               │ tools/search_knowledge   │
                                                     │ tools/* (workspace, fwd) │
         ┌──────────── studio (web) ────────────────┴──────────────────────────┐
@@ -26,7 +26,7 @@ tool calls on the learner's screen.
   move → style retrieval → single styled generation.
 - **Transports own execution**: workspace tools (`surface`, `finish_session`, canvas,
   editor, presentation, `workspace_request`) are declared here with exact names/schemas
-  but executed by the transport over LiveKit room RPC. Internal tools
+  but executed by the learner's page (the web polls them as workspace commands). Internal tools
   (`search_style`, `search_knowledge`) execute inside eve, calling the web studio.
 - **Contract**: the brain answers like an OpenAI streaming chat-completions endpoint —
   text deltas, `tool_calls` for transport tools, a usage chunk at the end.
@@ -39,6 +39,9 @@ Accepts an OpenAI chat-completions request and maps it onto a durable eve sessio
   its history. Callers send only the latest message.
 - `role: "tool"` messages are forwarded as `[TOOL RESULT]` user messages.
 - `"session-start"` maps to `[OPENING]` (generate the session opening).
+- The voice agent (Pipecat's OpenAI service) sends the whole conversation on every turn; only the newest learner
+  message, `session-start` or the silence signal counts, with any `[SCREEN OBSERVER NOTE]` since the last turn
+  (`tests/agent/pipecat-contract.test.ts` holds its exact requests).
 - Auth: `Basic base64(orgId:COPILOT_SERVICE_SECRET)` (same as the eve channel).
 - A stream can fail after HTTP 200. An SSE `error` with code `chat_turn_failed`
   means the reply did not complete, even if some text already arrived. `[DONE]`
@@ -72,7 +75,7 @@ SECRET=...; ORG=...; curl -N -X POST http://localhost:2001/v1/chat/completions \
 bun install && bunx eve dev   # http://localhost:2001
 bunx tsc --noEmit             # typecheck
 bun test                      # deterministic checks, no running web app needed
-bun scripts/check-text-roleplay.ts  # live model, synthetic studio, no LiveKit
+bun scripts/check-text-roleplay.ts  # live model, synthetic studio, no voice call
 ```
 
 ## What lives where
@@ -92,11 +95,9 @@ bun scripts/check-text-roleplay.ts  # live model, synthetic studio, no LiveKit
 | `agent/channels/eve.ts` | eve HTTP channel auth (studio principal + local dev) |
 | `agent/channels/openai-compat.ts` | OpenAI-compatible bridge for transports |
 
-## Not wired yet (transport integration)
+## The voice agent
 
-- The LiveKit python agent still points at `{WEB_URL}/api/v1` (the web runtime).
-  Switching it to this brain = pointing `LLM_BASE_URL` at this eve deployment
-  (`STUDIO_URL` equivalent) and sending the `x-trainertwin-*` headers — no client or
-  UI changes needed; the browser RPC contract is unchanged.
+- The Pipecat voice agent (`agent/src/calls/`) calls this brain at its `LLM_BASE_URL`, with the `x-trainertwin-*`
+  headers and the runtime token. An interruption closes its request, which cancels the eve turn.
 - Workspace tool results executed by the browser come back through the normal
   chat-completions `role: "tool"` round trip.

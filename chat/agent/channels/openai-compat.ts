@@ -22,10 +22,10 @@ const EVIDENCE_HEARD: Record<string, string> = {
 };
 
 /**
- * OpenAI-compatible chat completions bridge. This endpoint allows LiveKit
+ * OpenAI-compatible chat completions bridge. This endpoint allows the Pipecat voice agent
  * (or any standard OpenAI client) to use the Eve agent as the conversational brain.
  *
- * - LiveKit acts purely as transport: STT/TTS + room RPC tool execution.
+ * - The voice agent acts purely as transport: STT/TTS; the learner's page executes workspace tools.
  * - Eve owns persona fidelity, scenario grounding, move decisions, and retrieval.
  * - Streams standard SSE `chat.completion.chunk` events (content deltas, tool_calls, usage).
  * - On HTTP abort (learner barge-in), triggers cooperative session cancellation.
@@ -108,9 +108,8 @@ function isPureSideEffectToolResult(message: ChatMessage | undefined): boolean {
  * durable history.
  */
 function mapLatestMessage(messages: ChatMessage[]): string | null {
-  // LiveKit's generate_reply(instructions="session-start") arrives as a SYSTEM
-  // instructions message in chat ctx (not a user turn), so "session-start" is
-  // matched on content regardless of role. The last relevant message wins.
+  // The voice agent's "session-start" arrives as a developer message (not a user turn), so it is matched on content
+  // regardless of role. The last relevant message wins: the voice agent sends the whole conversation every turn.
   let latestIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const candidate = messages[index];
@@ -131,7 +130,7 @@ function mapLatestMessage(messages: ChatMessage[]): string | null {
   }
   const text = contentToText(latest.content).trim();
   if (!text) return null;
-  // LiveKit transport control messages become explicit internal events for Eve.
+  // The voice agent's control messages become explicit internal events for Eve.
   if (text === "session-start") return "[OPENING] Generate the session opening.";
   if (text === USER_INACTIVE_SIGNAL) return USER_INACTIVE_EVENT;
 

@@ -174,8 +174,10 @@ Learned:
   two needing copilot/ packages); the whole browser suite has 9 failures, none from this (missing local S3/TTS stand-ins,
   "role play has no characters" seed data, a countdown v2 turned off on 2026-11-26).
 - The lab's brain currently fails: `chat/.env.local`'s AI Gateway key is rejected (to renew; not a Pipecat issue).
-- Left: an audio player on session pages for `s3AudioKey`; a full call from the web app's own pages (needs the web, its
-  database and `chat/` running together); `livekit*` names in old migrations and columns stay for older sessions.
+- Audio player (2026-12-15): the three session pages (studio session, role play report, twin session) play the audio
+  recording when a call has no video (`components/sessions/recording-player.tsx`); key moments jump in it.
+- Left: a full call from the web app's own pages (needs the web, its database and `chat/` running together, and a
+  working AI Gateway key in `chat/.env.local`); `livekit*` names in old migrations and columns stay for older sessions.
 
 ## Phase 3: `chat/`
 
@@ -184,6 +186,11 @@ headers in a form the bridge already accepts, and an interruption cancelled the 
 reply had started.
 
 Work: update LiveKit wording in comments and README, and add a test with Pipecat's exact request.
+
+**Done (2026-12-15).** No behaviour change. `tests/agent/pipecat-contract.test.ts` sends the requests Pipecat's OpenAI
+service really sends (captured from `BrainLLM`): the whole conversation every turn, our headers, `stream_options`. The
+bridge sends eve only the newest message: the opening, the learner's words, the silence signal, with screen observer
+notes. LiveKit is gone from `chat/`'s README and comments. 115 tests pass.
 
 ## Phase 4: everything a call leaves behind
 
