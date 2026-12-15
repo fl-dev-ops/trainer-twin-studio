@@ -1,1 +1,1 @@
-"""TrainerTwin LiveKit voice agent."""
+"""TrainerTwin voice calls on Pipecat."""

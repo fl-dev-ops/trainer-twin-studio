@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -303,10 +304,10 @@ async def test_public_callers_cannot_type_and_need_a_deadline(make_call):
 
 
 def test_the_brain_gets_the_same_signals_and_headers_as_from_livekit(monkeypatch):
-    import agent
-
     monkeypatch.setenv("COPILOT_SERVICE_SECRET", "service")
-    assert USER_INACTIVE_SIGNAL == agent.USER_INACTIVE_SIGNAL
+    chat = (Path(__file__).resolve().parents[2] / "chat" / "agent" / "channels" / "openai-compat.ts").read_text()
+    assert f'USER_INACTIVE_SIGNAL = "{USER_INACTIVE_SIGNAL}"' in chat
+    assert f'=== "{OPENING_SIGNAL}"' in chat
     assert CallSettings(**SETTINGS, agentSlug="first-call").brain_headers() == {
         "x-trainertwin-session-id": "s1",
         "x-trainertwin-org-id": "org",

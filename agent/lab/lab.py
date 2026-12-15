@@ -36,8 +36,12 @@ CHAT_PORT = int(os.getenv("LAB_CHAT_PORT", "2092"))
 ORG = "pipecat-lab"
 
 load_dotenv(AGENT / ".env", override=True)
-SECRET = secrets.token_hex(24)  # only for this run
+SECRET = os.getenv("LAB_SECRET") or secrets.token_hex(24)  # only for this run
 os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1", WEB_URL=f"http://127.0.0.1:{PORT}")
+# Made-up calls stay out of Langfuse. LAB_TRACES_URL sends them to a stand-in instead, to check the traces.
+os.environ.update(
+    LANGFUSE_BASE_URL=os.getenv("LAB_TRACES_URL", ""), LANGFUSE_PUBLIC_KEY="lab", LANGFUSE_SECRET_KEY="lab", LANGFUSE_ENVIRONMENT="lab"
+)
 sys.path.insert(0, str(AGENT / "src"))
 
 from calls.server import create_app  # noqa: E402
@@ -123,6 +127,20 @@ async def start(request: Request) -> dict[str, str]:
         turn_detector="flux" if body.get("turns") == "flux" else "own",
     )
     return {"id": call_id, "token": await app.state.calls.reserve(settings)}
+
+
+@app.post("/lab/session")
+async def session_only(request: Request) -> dict:
+    """A made-up session, without a call: for a call server started on its own (`python -m calls`) with
+    LLM_BASE_URL at this lab's brain, WEB_URL at this lab and COPILOT_SERVICE_SECRET=LAB_SECRET."""
+    if not secrets.compare_digest(request.headers.get("authorization", ""), f"Bearer {SECRET}"):
+        raise HTTPException(401)
+    call_id = f"lab-{int(time.time())}-{secrets.token_hex(3)}"
+    tokens[call_id] = secrets.token_hex(16)
+    return {
+        "sessionId": call_id, "orgId": ORG, "runtimeToken": tokens[call_id], "agentSlug": "pipecat-lab",
+        "agent_kind": "ROLEPLAY", "hold_opening": True, "ends_at": time.time() + 600,
+    }
 
 
 @app.post("/api/sessions/webhook")

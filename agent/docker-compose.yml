@@ -4,6 +4,5 @@ services:
     container_name: intervoo-ai-agents
     env_file:
       - .env
-    expose:
-      - "8081"
+    network_mode: host  # WebRTC media uses UDP ports chosen per call
     restart: unless-stopped

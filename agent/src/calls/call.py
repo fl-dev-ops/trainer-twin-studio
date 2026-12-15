@@ -61,6 +61,7 @@ from calls.rules import (
 )
 from calls.sentence_release import SentenceRelease
 from calls.settings import CallResult, CallSettings
+from calls.tracing import call_attributes, start_tracing
 from calls.turn_detector import FinishedSpeaking, TurnDetector
 from calls.usage_meter import UsageMeter
 from calls.voice import build_voice
@@ -318,6 +319,9 @@ class Call:
             rtvi_processor=CallMessages(),
             observers=observers,
             idle_timeout_secs=None,  # our own silence and deadline rules end calls
+            enable_tracing=start_tracing(),
+            conversation_id=self.settings.session_id,  # a rejoined page continues the same conversation
+            additional_span_attributes=call_attributes(self.settings),
         )
         self._worker, self._speech = worker, speech
         self._bind(transport, worker, llm, users, assistants, speech, latency)

@@ -106,7 +106,7 @@ class ScreenVisionClient:
 
 
 def _usage(usage: Any) -> Any:
-    """Our usage counter reads LiveKit's names; OpenAI keeps cached tokens one level down."""
+    """In the names our usage counter reads; OpenAI keeps cached tokens one level down."""
     details = getattr(usage, "prompt_tokens_details", None)
     return SimpleNamespace(
         prompt_tokens=usage.prompt_tokens or 0,

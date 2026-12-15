@@ -1,4 +1,4 @@
-"""When a call ends and what is said then. Pure functions, shared by the LiveKit worker and the Pipecat call."""
+"""When a call ends and what is said then. Pure functions."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def goodbye_line(metadata: dict[str, Any]) -> str:
 
 
 # A learner silent this long is treated as gone: a short goodbye, then the call ends (counted from the last time
-# anyone spoke; "away" itself fires after session.py's user_away_timeout, when the nudge is sent).
+# anyone spoke; "away" itself fires after USER_AWAY_SECONDS, when the nudge is sent).
 SILENCE_CUTOFF_SECONDS = 120.0
 USER_AWAY_SECONDS = 60.0
 SILENCE_GOODBYE_LINE = "It's gone quiet, so I'll end the call here. Come back any time."

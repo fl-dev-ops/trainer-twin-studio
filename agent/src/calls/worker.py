@@ -24,6 +24,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
 
 from calls.call import Call
 from calls.settings import MAX_MESSAGE, CallSettings
+from calls.tracing import flush_traces, start_tracing
 from calls.turn_detector import load as load_turn_models
 from calls.usage_meter import build_reporter
 from usage import UsageReporter
@@ -75,6 +76,7 @@ class Worker:
         await self._writer.drain()
         if self._usage is not None:
             await self._usage.close()  # after the result: the learner's report must not wait for it
+        await asyncio.to_thread(flush_traces)
         self._writer.close()
         self._reader.feed_eof()
 
@@ -105,6 +107,7 @@ class Worker:
 
 async def main() -> None:
     load_turn_models()
+    start_tracing()
     reader, writer = await asyncio.open_unix_connection(sock=socket.socket(fileno=int(os.environ.pop("CALL_SOCKET"))), limit=MAX_MESSAGE)
     await Worker(reader, writer).run()
 

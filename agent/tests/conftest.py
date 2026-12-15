@@ -8,7 +8,7 @@ for key in ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
 
 
 def pytest_collection_finish():
-    """Pipecat and LiveKit loaded together make one garbage-collection pass longer than the 40 ms deadline some tests
+    """Pipecat loaded makes one garbage-collection pass longer than the 40 ms deadline some tests
     use. Set the imported modules aside so a pass only looks at what the tests create."""
     gc.collect()
     gc.freeze()

@@ -3,14 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import ClassVar
 
-from livekit import rtc
-from livekit.agents.metrics import LLMModelUsage, STTModelUsage, TTSModelUsage
-
 import usage as usage_mod
 from usage import UsageReporter
-
-STANDARD = rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
-EGRESS = rtc.ParticipantKind.PARTICIPANT_KIND_EGRESS
 
 
 class FakeHttp:
@@ -54,23 +48,20 @@ def _reporter(monkeypatch) -> UsageReporter:
     return UsageReporter(session_id="s1", stream_id="job1", url="http://web/api/internal/usage", secret="sek")
 
 
-def _session_usage(stt: float, chars: int, tts: float):
-    return SimpleNamespace(
-        model_usage=[
-            STTModelUsage(provider="Deepgram", model="flux-general-en", audio_duration=stt),
-            TTSModelUsage(provider="voxcpm2", model="voxcpm2", characters_count=chars, audio_duration=tts),
-            LLMModelUsage(provider="chat.trainertwin.com", model="trainertwin-runtime", input_tokens=999),
-        ]
-    )
+def _add_usage(rep: UsageReporter, stt: float, chars: int, tts: float) -> None:
+    """As calls.usage_meter does from Pipecat's metrics: running totals per provider and model."""
+    rep.totals[("Deepgram", "flux-general-en", "stt_seconds")] = stt
+    rep.totals[("voxcpm2", "voxcpm2", "tts_characters")] = chars
+    rep.totals[("voxcpm2", "voxcpm2", "tts_seconds")] = tts
 
 
 def _totals(post) -> dict:
     return {(t["provider"], t["model"], t["metric"]): t["value"] for t in post["json"]["totals"]}
 
 
-async def test_posts_cumulative_snapshot_without_llm_tokens(monkeypatch):
+async def test_posts_cumulative_snapshot(monkeypatch):
     rep = _reporter(monkeypatch)
-    rep.on_session_usage(_session_usage(6.5, 120, 4.0))
+    _add_usage(rep, 6.5, 120, 4.0)
     assert await rep.flush() is True
     [post] = FakeHttp.posts
     assert post["headers"] == {"Authorization": "Bearer sek"}
@@ -85,12 +76,12 @@ async def test_posts_cumulative_snapshot_without_llm_tokens(monkeypatch):
 
 async def test_unchanged_totals_are_not_reposted_and_failures_retry(monkeypatch):
     rep = _reporter(monkeypatch)
-    rep.on_session_usage(_session_usage(5, 10, 1))
+    _add_usage(rep, 5, 10, 1)
     await rep.flush()
     await rep.flush()  # nothing changed
     assert len(FakeHttp.posts) == 1
 
-    rep.on_session_usage(_session_usage(9, 10, 1))
+    _add_usage(rep, 9, 10, 1)
     FakeHttp.status = 500
     assert await rep.flush() is False
     FakeHttp.status = 200
@@ -111,24 +102,21 @@ async def test_vision_tokens_accumulate(monkeypatch):
     assert ("openrouter", "openai/gpt-5.5", "cache_read_tokens") not in totals  # zero values dropped
 
 
-async def test_conversation_clock_counts_only_learners(monkeypatch):
+async def test_conversation_clock_counts_only_while_the_learner_is_connected(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(usage_mod.time, "monotonic", lambda: clock[0])
     rep = _reporter(monkeypatch)
-    room = SimpleNamespace(remote_participants={"rec": SimpleNamespace(kind=EGRESS)})
-    rep.participants_changed(room)
     clock[0] = 110.0
-    assert rep.connected_seconds() == 0  # only the recorder is present
-
-    room.remote_participants["learner"] = SimpleNamespace(kind=STANDARD)
-    rep.participants_changed(room)
+    assert rep.connected_seconds() == 0  # the call exists, nobody has joined
+    rep.learner_present(True)
     clock[0] = 140.0
-    del room.remote_participants["learner"]
-    rep.participants_changed(room)  # learner left after 30s
+    rep.learner_present(False)  # left after 30 s
     clock[0] = 200.0
     assert rep.connected_seconds() == 30
-
-    await rep.close(final_usage=_session_usage(25, 300, 20))
+    rep.learner_present(True)  # came back for 5 s
+    clock[0] = 205.0
+    _add_usage(rep, 25, 300, 20)
+    await rep.close()
     totals = _totals(FakeHttp.posts[-1])
-    assert totals[("livekit", "room", "connected_seconds")] == 30
+    assert totals[("pipecat", "webrtc", "connected_seconds")] == 35
     assert totals[("Deepgram", "flux-general-en", "stt_seconds")] == 25

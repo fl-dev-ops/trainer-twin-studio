@@ -20,7 +20,7 @@ RUN uv sync --locked --no-dev
 
 COPY . .
 
-RUN uv run python -m livekit.agents download-files
+# The turn model and Silero are baked in, so a call never waits for a download.
 RUN uv run python -m calls.turn_model
 
 FROM base
@@ -40,4 +40,6 @@ COPY --from=build --chown=appuser:appuser /app /app
 
 USER appuser
 
-CMD ["uv", "run", "python", "-m", "livekit.agents", "start", "src/agent.py"]
+# WebRTC media uses UDP ports chosen per call: run with the host's network (see stack.yml).
+EXPOSE 8080
+CMD ["uv", "run", "--no-sync", "python", "-m", "calls"]

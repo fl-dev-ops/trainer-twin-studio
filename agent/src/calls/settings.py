@@ -1,4 +1,4 @@
-"""What the web tells the agent about one call (today: LiveKit's dispatch metadata, same names)."""
+"""What the web tells the agent about one call (the same names as the LiveKit dispatch metadata had)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ class CallSettings(BaseModel):
     # The brain refuses a session without it; only the agent holds it, never the browser.
     runtime_token: str = Field(alias="runtimeToken", min_length=1, repr=False)
     agent_slug: str = Field(default="", alias="agentSlug")
+    user_id: str = Field(default="", alias="userId")
     agent_kind: str = ""
     persona_name: str = ""
     voice: str = ""

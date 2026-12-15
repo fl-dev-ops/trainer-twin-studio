@@ -11,7 +11,6 @@ from aiohttp import web
 from pipecat.frames.frames import InputAudioRawFrame, MetricsFrame, TTSAudioRawFrame
 from pipecat.metrics.metrics import TTSUsageMetricsData
 
-import agent
 from calls import answers, report
 from calls.answers import CodeParts, Whiteboards, multiple_choice
 from calls.report import report_url, send_report
@@ -23,8 +22,11 @@ SETTINGS = CallSettings(sessionId="s1", orgId="org", runtimeToken="agent-only", 
 
 
 def test_the_brain_gets_the_same_answer_messages_as_from_livekit():
+    # The markers the LiveKit agent sent; the brain's prompts are written for them.
+    assert answers.MCQ_SUBMISSION_PREFIX == "__TRAINERTWIN_MCQ_SUBMISSION__:"
+    assert answers.CODE_SUBMISSION_PREFIX == "__TRAINERTWIN_CODE_SUBMISSION__:"
+    assert answers.WHITEBOARD_SUBMISSION_PREFIX == "__TRAINERTWIN_WHITEBOARD_SUBMISSION__:"
     for name in ("MCQ_SUBMISSION_PREFIX", "CODE_SUBMISSION_PREFIX", "WHITEBOARD_SUBMISSION_PREFIX"):
-        assert getattr(answers, name) == getattr(agent, name)
         assert getattr(answers, name).startswith(answers.SUBMISSION_PREFIX)
 
 

@@ -8,23 +8,22 @@ tasks:
       - uv sync --group dev
 
   download-files:
-    desc: Download required LiveKit model assets
+    desc: Download the turn model
     cmds:
-      - uv run python -m livekit.agents download-files
       - PYTHONPATH=src uv run python -m calls.turn_model
 
-  dev:
+  lab:
     interactive: true
-    desc: Run the unified agent in development mode
+    desc: The test page with the real chat brain, at http://localhost:7860
+    cmds:
+      - uv run python lab/lab.py
+
+  start:
+    desc: Run the call server
     env:
       PYTHONPATH: src
     cmds:
-      - uv run python src/agent.py dev
-
-  start:
-    desc: Run the unified agent in production mode
-    cmds:
-      - uv run python -m livekit.agents start src/agent.py
+      - uv run python -m calls
 
   test:
     desc: Run the test suite

@@ -71,8 +71,20 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
   and silence, hang-up by learner or brain, transcript, latency line, voice fallback.
 - Done: one process per call with a memory limit (`MAX_CALL_MEMORY_MB`, default 1024), one process kept ready, rejoin
   within 30 s, code/choice/whiteboard answers, usage every 10 s, end-of-call webhook with retries.
-- Left: the interrupted sentence in the transcript (below), and the screen observer, built with the web's screen share.
-  LiveKit leaves `agent/` after `web/` has moved. Silence rules and whiteboard/code answers have unit tests only.
+- Done (2026-12-15): the heard part of an interrupted sentence is kept (estimated word times from the voice's audio
+  length); a failed brain request is answered with "could you say that again?", and three in a row end the call as
+  FAILED, as LiveKit's session closed after three; screen observer, reading the screen share only while a code or
+  whiteboard question is shown, vision model through the OpenAI SDK; Langfuse traces from Pipecat's spans (conversation,
+  turns, STT, brain, voice) with LiveKit's session, org and tag fields; `python -m calls` starts the server.
+- LiveKit is gone from `agent/`: `agent.py`, `session.py`, `tools/`, `tts/`, `recording/` (egress was started by the web
+  anyway), `telemetry.py`, `livekit.toml`, the LiveKit packages, and their tests. The web on this branch cannot place a
+  call until phase 2. `scripts/shared_skills_voice_check.py` (LiveKit dispatch canary, see
+  `plans/shared-skills-live-verification.md`) is removed too; `lab/caller.py` against a real server replaces it.
+- Checked: a clean `uv sync --locked --no-dev` install (as the Dockerfile) has no LiveKit, downloads the turn model,
+  refuses to start without its settings, and a full call through `python -m calls` reported and posted usage. The image
+  itself was not built: no Docker on the Mac Mini. Silence rules and whiteboard/code answers have unit tests only.
+- Left for later phases: the web must handle `session-ended` with status `failed`, send `userId` (Langfuse user) and the
+  surface state as a call message; ICE servers for a real server (phase 5); specs still describe the LiveKit agent.
 
 **One process per call, measured on the Mac Mini (2026-12-14).** The server itself uses about 70 MB and stays there after
 10 calls. A waiting process uses about 210 MB, a call at most 245 MB in these short calls. Four calls at once all heard
@@ -80,8 +92,9 @@ the opening within 3.6 s; a fifth was refused. Killing one process left the othe
 a report for it. A closed tab frees its place after 30 s. Stopping the server ends its calls and sends their reports.
 If the server process itself is killed, reports of running calls are lost; phase 4 must cover that.
 
-**Interrupted sentences.** Pipecat writes a sentence into the transcript once it has been played to the end, so a sentence
-the learner cuts off is missing. LiveKit keeps the part that was heard. Fix before the gate.
+**Interrupted sentences (fixed 2026-12-15).** Pipecat wrote a sentence into the transcript only once it had played to the
+end. The voice now gives estimated word times, so the heard part is kept. The voice streams about five times faster than
+speech (6.7 s of audio in 1.4 s), so only a cut in the first second of a sentence can still lose that sentence.
 
 Laptop, scripted caller, one role play, 16 turns. The LiveKit column is the 30-day laptop median from Langfuse, real calls
 with other content, so it is a guide and not a fair test:
@@ -104,8 +117,7 @@ Learned:
   eve's `from(sessionId).create()` would do the setup (about 2.7 s) while the learner still waits. (2) The first turn makes
   six studio lookups one after another, four of them the same `getSessionContext` (about 2.2 s). Not fixed: Surya chose to
   leave it for now. It would help LiveKit calls too.
-- If the brain fails a request, or Deepgram's connection stalls, the learner hears nothing. Decide on a spoken line
-  before production.
+- If the brain fails a request the learner now hears a short line (above). Deepgram reconnects by itself.
 
 **Done when:** a full conversation works from a bare test page against the real `chat/`, and the ported tests pass.
 

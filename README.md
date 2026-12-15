@@ -15,8 +15,8 @@ application/
 │   └── prisma/              schema, migrations, seed
 ├── copilot/   Standalone Eve Spec Copilot — durable chat, tools, and draft workflow;
 │              calls the Studio through an authenticated internal API
-├── agent/     LiveKit voice agent — joins rooms dispatched by the Studio, fetches
-│              compiled specs and hybrid knowledge search results from the studio API
+├── agent/     Voice calls on Pipecat — a call server the Studio asks for calls; each call
+│              runs in its own process and talks to the browser over WebRTC
 └── web/data/  Legacy YAML/MD seed source (imported by web/prisma/seed.ts)
 ```
 
@@ -71,9 +71,11 @@ bun run dev               # :2000
 
 # 4. Voice agent
 cd ../agent
-cp .env.example .env      # LIVEKIT_URL/_KEY/_SECRET, DEEPGRAM_API_KEY, WEB_URL
+cp .env.example .env      # DEEPGRAM_API_KEY, LLM_BASE_URL, COPILOT_SERVICE_SECRET, WEB_URL
 uv sync
-uv run python src/agent.py dev
+PYTHONPATH=src uv run python -m calls.turn_model   # once
+PYTHONPATH=src uv run python -m calls              # :8080
+# or a test page with chat's brain and a made-up session: uv run python lab/lab.py  (:7860)
 ```
 
 ## Sign-in locally
@@ -148,7 +150,7 @@ merging. It also migrates the local test database and runs the DB, flow, and bro
 | Studio | From `web/`, run `bun run test:unit`. Set `DATABASE_URL` to a local PostgreSQL server and run `bun run test:setup` before `bun run test:db` and `bun run test:flows`. Setup creates and migrates the database with the `_test` suffix. |
 | Chat | From `chat/`, run `bun run typecheck` and `bun run test`. |
 | Copilot | From `copilot/`, run `bun run typecheck` and `bun run test`. |
-| Voice worker | Install chat's Bun dependencies, then run `uv sync --locked` and `uv run --locked pytest -q` from `agent/`. The transport test sends two turns through the real chat bridge over loopback HTTP with deterministic model events. |
+| Voice calls | From `agent/`, run `uv sync --locked` and `uv run --locked pytest -q`. For a real call, `uv run python lab/lab.py` and `uv run python lab/caller.py --scenario full` (needs chat's Bun dependencies and keys). |
 
 Install Bun dependencies in `web/`, `chat/`, and `copilot/`, and use Node 24. For full QA, point
 `DATABASE_URL` in `web/.env` or your shell at local PostgreSQL, install the browsers from `web/` with

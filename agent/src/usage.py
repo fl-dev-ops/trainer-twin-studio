@@ -22,18 +22,9 @@ FLUSH_INTERVAL_S = 10.0
 POST_TIMEOUT_S = 5.0
 
 
-def _is_learner(participant: Any) -> bool:
-    # Egress/agent/SIP participants must not count as conversation time.
-    from livekit import rtc  # here, so a Pipecat call does not load LiveKit
-
-    return getattr(participant, "kind", rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD) == (
-        rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD
-    )
-
-
 class UsageReporter:
     def __init__(
-        self, *, session_id: str, stream_id: str, url: str, secret: str, connection: tuple[str, str] = ("livekit", "room")
+        self, *, session_id: str, stream_id: str, url: str, secret: str, connection: tuple[str, str] = ("pipecat", "webrtc")
     ) -> None:
         self.connection = connection  # (provider, model) that connected time is counted under
         self.session_id = session_id
@@ -50,19 +41,8 @@ class UsageReporter:
 
     # ---- collection (sync, memory only) ----
 
-    def on_session_usage(self, usage: Any) -> None:
-        """LiveKit `session_usage_updated` / `session.usage`: cumulative per provider+model."""
-        for u in getattr(usage, "model_usage", None) or []:
-            kind = getattr(u, "type", "")
-            if kind == "stt_usage":
-                self.totals[(u.provider, u.model, "stt_seconds")] = float(u.audio_duration)
-            elif kind == "tts_usage":
-                self.totals[(u.provider, u.model, "tts_characters")] = float(u.characters_count)
-                self.totals[(u.provider, u.model, "tts_seconds")] = float(u.audio_duration)
-            # llm_usage: skipped on purpose, counted by the chat service
-
     def add_llm_usage(self, provider: str, model: str, usage: Any) -> None:
-        """Our own running counter for LLM calls outside the AgentSession (screen vision)."""
+        """LLM calls outside the brain (screen vision); the brain's own tokens are counted by the chat service."""
         if usage is None:
             return
         for metric, value in (
@@ -75,10 +55,6 @@ class UsageReporter:
 
     def add(self, key: Key, value: float) -> None:
         self.totals[key] = self.totals.get(key, 0.0) + value
-
-    def participants_changed(self, room: Any) -> None:
-        """Conversation clock runs only while a learner is in the room."""
-        self.learner_present(any(_is_learner(p) for p in room.remote_participants.values()))
 
     def learner_present(self, present: bool) -> None:
         now = time.monotonic()
@@ -139,13 +115,11 @@ class UsageReporter:
 
         self._task = asyncio.create_task(loop())
 
-    async def close(self, final_usage: Any = None) -> None:
+    async def close(self) -> None:
         """Final snapshot at session end. Stops the loop first so the final post is the last one."""
         if self._task is not None:
             self._task.cancel()
             self._task = None
-        if final_usage is not None:
-            self.on_session_usage(final_usage)
         if self._present_since is not None:
             self._connected += time.monotonic() - self._present_since
             self._present_since = None

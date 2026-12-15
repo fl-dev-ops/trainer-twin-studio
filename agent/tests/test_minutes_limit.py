@@ -1,6 +1,6 @@
 import pytest
 
-from agent import seconds_until_end
+from calls.rules import seconds_until_end
 
 
 def test_no_limit_without_ends_at():
@@ -18,7 +18,7 @@ def test_seconds_left_until_deadline():
 
 
 def test_goodbye_comes_shortly_before_the_end():
-    from agent import GOODBYE_LEAD_SECONDS, goodbye_delay
+    from calls.rules import GOODBYE_LEAD_SECONDS, goodbye_delay
 
     assert goodbye_delay(600.0) == 600.0 - GOODBYE_LEAD_SECONDS
     # too short to fit a goodbye: just end at the limit
@@ -27,7 +27,7 @@ def test_goodbye_comes_shortly_before_the_end():
 
 
 def test_goodbye_is_the_clients_own_in_a_role_play():
-    from agent import GOODBYE_LINE, ROLEPLAY_GOODBYE_LINE, goodbye_line
+    from calls.rules import GOODBYE_LINE, ROLEPLAY_GOODBYE_LINE, goodbye_line
 
     assert goodbye_line({"agent_kind": "ROLEPLAY"}) == ROLEPLAY_GOODBYE_LINE
     assert goodbye_line({"agent_kind": "TWIN"}) == GOODBYE_LINE
@@ -46,7 +46,7 @@ def test_fractional_deadlines_keep_subsecond_precision_and_expire_at_zero():
 
 
 def test_goodbye_threshold_is_strict_and_always_leaves_the_lead_time():
-    from agent import GOODBYE_LEAD_SECONDS, goodbye_delay
+    from calls.rules import GOODBYE_LEAD_SECONDS, goodbye_delay
 
     threshold = GOODBYE_LEAD_SECONDS * 2
     assert goodbye_delay(threshold - 0.1) is None
@@ -60,6 +60,6 @@ def test_goodbye_threshold_is_strict_and_always_leaves_the_lead_time():
 
 @pytest.mark.parametrize("kind", [None, "", "UNKNOWN", "roleplay"])
 def test_unknown_agent_kinds_use_the_twin_goodbye(kind):
-    from agent import GOODBYE_LINE, goodbye_line
+    from calls.rules import GOODBYE_LINE, goodbye_line
 
     assert goodbye_line({"agent_kind": kind}) == GOODBYE_LINE

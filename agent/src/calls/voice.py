@@ -12,6 +12,7 @@ from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame, TTSAudioRawFrame
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
+from pipecat.utils.tracing.service_decorators import traced_tts
 
 SAMPLE_RATE = 48_000
 # A shared sample voice that every environment's TTS service can resolve (web's default voice).
@@ -80,6 +81,7 @@ class VoxCPM2Voice(TTSService):
         first, heard = self._replies[context_id]
         return max(heard, now - first)
 
+    @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         problem = "no audio returned"

@@ -2,7 +2,7 @@
 
 Pipecat sends a sentence on only once the next one starts or the reply ends. The brain can keep its stream open for
 seconds after the spoken text is complete (it waits for a highlight, or makes a final silent call), so a finished
-sentence is released once no new text has arrived for ``idle_s``. Same rule as tts/sentence_flush.py on LiveKit.
+sentence is released once no new text has arrived for ``idle_s``. The LiveKit agent had the same rule.
 """
 
 from __future__ import annotations
