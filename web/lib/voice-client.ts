@@ -327,6 +327,7 @@ export class VoiceCall {
   private segment: number | undefined;
   private segmentText = "";
   private leaving = false;
+  private clickedAt: number | null = null;
 
   constructor(private handlers: CallHandlers = {}) {
     this.media.changed = () => this.syncMedia();
@@ -388,6 +389,11 @@ export class VoiceCall {
     return () => this.messageListeners.delete(listener);
   }
 
+  /** The learner asked for the call (their click): the agent reports the wait from here to its first word. */
+  markClicked() {
+    this.clickedAt = performance.now();
+  }
+
   async connect(launch: CallLaunch) {
     this.leaving = false; // a screen mounted twice (React's development check) left once before connecting
     this.update({ state: "connecting" });
@@ -404,6 +410,11 @@ export class VoiceCall {
       throw error;
     }
     this.update({ state: "connected", agent: this.snapshot.agent === "connecting" ? "listening" : this.snapshot.agent });
+    // The page's part of the start delay, on its own clock (agent/src/calls/start_timing.py adds the agent's part).
+    if (this.clickedAt !== null) {
+      this.send("call-timing", { clickToConnectedMs: Math.round(performance.now() - this.clickedAt) });
+      this.clickedAt = null;
+    }
   }
 
   /** A message for the agent (calls.call._on_message): begin-opening, end-call, chat-message, answers, surface state. */

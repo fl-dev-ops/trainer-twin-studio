@@ -3,7 +3,8 @@
     cd agent && PYTHONPATH=src uv run python -m calls.turn_model   (once)
     cd agent && uv run python lab/lab.py      then open http://localhost:7860
 
-Nothing is saved: no database, recording or traces; reports and usage are only printed. Stands in for the studio, as chat/scripts/check-text-roleplay.ts
+Nothing is saved: no database, recording or traces; reports and usage are only printed (and kept for /lab/results).
+LAB_BRAIN=standin answers with scripted lines instead of chat/ (for long runs: lab/soak.py). Stands in for the studio, as chat/scripts/check-text-roleplay.ts
 does. Needs agent/.env (DEEPGRAM_API_KEY, TTS_*) and chat/.env.local (model gateway keys). Model calls cost real money.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import secrets
 import shutil
@@ -20,14 +22,16 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import uvicorn
 from dotenv import dotenv_values, load_dotenv
 from fastapi import HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 AGENT = Path(__file__).resolve().parents[1]
 CHAT = AGENT.parent / "chat"
@@ -38,7 +42,9 @@ ORG = "pipecat-lab"
 load_dotenv(AGENT / ".env", override=True)
 SECRET = os.getenv("LAB_SECRET") or secrets.token_hex(24)  # only for this run
 os.environ["WHITEBOARD_EVALUATION_SIGNING_SECRET"] = SECRET  # the simulated caller signs with LAB_SECRET, as the web would
-os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1", WEB_URL=f"http://127.0.0.1:{PORT}")
+STANDIN = os.getenv("LAB_BRAIN") == "standin"
+BRAIN_URL = f"http://127.0.0.1:{PORT}/lab/brain/v1" if STANDIN else f"http://127.0.0.1:{CHAT_PORT}/v1"
+os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=BRAIN_URL, WEB_URL=f"http://127.0.0.1:{PORT}")
 # Made-up calls are never uploaded to the real S3. LAB_S3_URL records them to a stand-in (e.g. moto_server) instead.
 os.environ.update(AWS_S3_BUCKET="", S3_BUCKET="", S3_ENDPOINT_URL="", RECORDINGS_DIR=str(AGENT / ".lab-recordings"))
 if os.getenv("LAB_S3_URL"):
@@ -116,6 +122,7 @@ async def brain():
 
 app = create_app()
 tokens: dict[str, str] = {}  # session id -> its runtime token
+results: dict[str, dict[str, Any]] = defaultdict(dict)  # what the web would have received, by session
 
 
 @app.get("/")
@@ -155,8 +162,10 @@ async def session_only(request: Request) -> dict:
 async def webhook(request: Request) -> dict:
     body = await request.json()
     if "audio_s3_key" in body:
+        results[body["session_id"]]["recording"] = {**body, "at": time.time()}
         print(f"[recording] {body['session_id']} {body['audio_s3_key']} started {body['report']['recordingStartedAt']}", flush=True)
         return {"ok": True}
+    results[body["session_id"]]["report"] = {**body, "at": time.time()}
     print(f"[report] {body['session_id']} {body['status']}, {len(body['transcript'])} lines", flush=True)
     for line in body["transcript"]:
         at = f" @{line['spokenAt']}" if line.get("spokenAt") else ""
@@ -167,6 +176,7 @@ async def webhook(request: Request) -> dict:
 @app.post("/api/internal/usage")
 async def usage(request: Request) -> dict:
     body = await request.json()
+    results[body["sessionId"]]["usage"] = body["totals"]
     print(f"[usage] {body['sessionId']} " + ", ".join(f"{item['model']} {item['metric']}={item['value']:.1f}" for item in body["totals"]), flush=True)
     return {"ok": True}
 
@@ -201,13 +211,66 @@ async def studio(request: Request) -> dict:
     raise HTTPException(400, f"Not part of the lab: {action}")
 
 
+@app.get("/lab/results/{call_id}")
+async def call_results(call_id: str) -> dict:
+    """The report, recording and usage the web would have received for this call (lab/soak.py checks them)."""
+    return {**results.get(call_id, {}), "running": call_id in app.state.calls.places}
+
+
+@app.post("/lab/kill/{call_id}")
+async def kill(call_id: str) -> dict:
+    """Kills the call's process, as a crash would."""
+    place = app.state.calls.places.get(call_id)
+    if place is None:
+        raise HTTPException(404)
+    place.process.kill()
+    return {"killed": True}
+
+
+STANDIN_LINES = [
+    "Sure, go ahead. What did you want to ask me?",
+    "Honestly, new hires take about six months to close their first deal, and that hurts.",
+    "We lost two people last quarter, so it has cost us a lot of pipeline.",
+    "That could help. Send it over and we can talk again next week.",
+]
+
+
+@app.post("/lab/brain/v1/chat/completions")
+async def standin_brain(request: Request) -> StreamingResponse:
+    """LAB_BRAIN=standin: an OpenAI-style stream of scripted lines, word by word, as the real brain streams."""
+    body = await request.json()
+    last = body["messages"][-1]["content"] if body.get("messages") else ""
+    turns = sum(message["role"] == "user" for message in body.get("messages", []))
+    if last == "session-start":
+        line = "Hi, this is Riley. Thanks for calling. What is this about?"
+    elif "INACTIVE" in str(last):
+        line = "Are you still there?"
+    else:
+        line = STANDIN_LINES[(turns - 1) % len(STANDIN_LINES)]
+
+    async def stream():
+        def chunk(delta: dict, usage: dict | None = None) -> str:
+            data = {"id": "lab", "object": "chat.completion.chunk", "created": 0, "model": "standin",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}] if delta else [], "usage": usage}
+            return f"data: {json.dumps(data)}\n\n"
+
+        await asyncio.sleep(0.4)  # the brain thinking
+        for word in line.split(" "):
+            yield chunk({"content": word + " "})
+            await asyncio.sleep(0.03)
+        yield chunk({}, {"prompt_tokens": 50, "completion_tokens": len(line.split()), "total_tokens": 50 + len(line.split())})
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
 async def main() -> None:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
     server.capture_signals = contextlib.nullcontext  # uvicorn would exit before the brain below is stopped
     stop = asyncio.Event()
     for name in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(name, stop.set)
-    async with brain():
+    async with (contextlib.nullcontext() if STANDIN else brain()):
         serving = asyncio.create_task(server.serve())
         print(f"\n  Test page ready: http://localhost:{PORT}   (Ctrl+C stops everything)\n", flush=True)
         await asyncio.wait({serving, asyncio.create_task(stop.wait())}, return_when=asyncio.FIRST_COMPLETED)

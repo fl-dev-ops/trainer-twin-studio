@@ -611,6 +611,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     render();
     try {
       const current = new VoiceCall();
+      current.markClicked();
       room = current;
       bindCall(current);
       // From the click: Safari plays the agent's audio only on an element first played from a gesture.

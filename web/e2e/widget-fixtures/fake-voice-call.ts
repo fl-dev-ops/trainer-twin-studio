@@ -121,6 +121,8 @@ export class VoiceCall {
     return () => {};
   }
 
+  markClicked() {}
+
   async connect(launch: CallLaunch) {
     void launch;
     this.driver.connects++;

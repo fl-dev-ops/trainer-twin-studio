@@ -63,7 +63,8 @@ from calls.rules import (
 )
 from calls.sentence_release import SentenceRelease
 from calls.settings import CallResult, CallSettings
-from calls.tracing import call_attributes, start_tracing
+from calls.start_timing import StartTiming
+from calls.tracing import call_attributes, record_start, start_tracing
 from calls.turn_detector import FinishedSpeaking, TurnDetector
 from calls.usage_meter import UsageMeter
 from calls.voice import build_voice
@@ -118,8 +119,9 @@ class ListeningGate(BaseUserMuteStrategy):
 class SpeechTracker(BaseObserver):
     """Is the agent speaking, or about to? A reply counts from the brain's first word until its audio has played."""
 
-    def __init__(self, llm: FrameProcessor, assistants: FrameProcessor) -> None:
+    def __init__(self, llm: FrameProcessor, assistants: FrameProcessor, on_speaking: Callable[[], None] | None = None) -> None:
         super().__init__()
+        self._on_speaking = on_speaking  # each time the agent starts to speak
         self._llm = llm
         self._after_speaker = assistants  # it sits right after the speaker, and keeps the end marker to itself
         self.speaking = False
@@ -135,6 +137,8 @@ class SpeechTracker(BaseObserver):
         if isinstance(frame, BotStartedSpeakingFrame):
             if not self.speaking:
                 self.last_started_at = time.time()
+                if self._on_speaking is not None:
+                    self._on_speaking()
             self.speaking = True
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self.speaking = False
@@ -182,6 +186,7 @@ class Call:
         self._learner_speaking = False
         self._learner_started_at: float | None = None
         self._recording = CallRecording(settings) if recording_enabled() else None
+        self._start = StartTiming()
         self._screen = None if settings.anonymous else ScreenFeedbackRuntime(
             name=settings.session_id,
             quiet=lambda: self._worker is not None and self._quiet() and not self._learner_speaking,
@@ -247,6 +252,7 @@ class Call:
             logger.opt(exception=finished.exception()).error("Call {}: its connection failed", self.settings.session_id)
 
     async def _connected(self) -> None:
+        self._start.connected(time.monotonic(), held=self.settings.hold_opening)
         if self._away is not None:
             self._away.cancel()
             self._away = None
@@ -314,7 +320,7 @@ class Call:
         pipeline = Pipeline([
             transport.input(), stt, users, llm, release, voice, transport.output(), *recorder, assistants,
         ])
-        speech, latency = SpeechTracker(llm, assistants), UserBotLatencyObserver()
+        speech, latency = SpeechTracker(llm, assistants, self._first_word), UserBotLatencyObserver()
         observers = [speech, latency]
         if self._usage is not None:
             observers.append(UsageMeter(self._usage, stt=stt, voice=voice))
@@ -444,6 +450,9 @@ class Call:
             self._spawn(self.end_after_goodbye())
         elif kind == "begin-opening":
             self._opening_release.set()
+            self._start.released(time.monotonic())
+        elif kind == "call-timing":
+            self._start.page_said(data, time.monotonic())
         elif kind == SURFACE_STATE_TYPE:
             if self._screen is not None:
                 self._screen.surface_state(data)
@@ -616,6 +625,16 @@ class Call:
             await self._worker.cancel(reason=reason)
 
     # ---- small things ----
+
+    def _first_word(self) -> None:
+        """The agent started to speak: the first time, the call's start delay is known."""
+        timing = self._start.first_word(time.monotonic())
+        if timing is None:
+            return
+        line = {"sessionId": self.settings.session_id, **timing}
+        logger.info("[voice-start] {}", json.dumps(line))
+        record_start(self.settings, timing)
+        self._spawn(self._tell_browser({"type": "start-timing", **timing}))
 
     async def _say_transcript(self, role: str, text: str, spoken_at: float | None, **extra: Any) -> None:
         line: dict[str, Any] = {"role": role, "text": text.strip()}

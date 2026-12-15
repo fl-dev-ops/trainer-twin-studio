@@ -288,6 +288,7 @@ export function SessionView({
   const handleStartSession = useCallback(async () => {
     if (startedRef.current) return;
     startedRef.current = true;
+    room.markClicked();
     setError("");
     // A document picked for another scenario is not sent to an agent that takes none.
     const ids = documentsAllowed ? contextIds : [];
@@ -330,7 +331,7 @@ export function SessionView({
       setError(e instanceof Error ? e.message : "Failed to start session");
       if (!autoStart) setLaunched(false);
     }
-  }, [agent, contextIds, documentsAllowed, sessionCode, autoStart, personaChoice]);
+  }, [agent, contextIds, documentsAllowed, sessionCode, autoStart, personaChoice, room]);
 
   const handleRetry = useCallback(() => {
     startedRef.current = false;

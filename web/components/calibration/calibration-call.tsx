@@ -271,6 +271,7 @@ function Call({ room, events, slug, scenarioName, twinName, twin = false, photoU
   }, [room]);
 
   const start = useCallback(async () => {
+    room.markClicked();
     endingRef.current = false;
     joinedRef.current = false;
     countdownDoneRef.current = false;

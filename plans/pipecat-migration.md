@@ -210,10 +210,30 @@ notes. LiveKit is gone from `chat/`'s README and comments. 115 tests pass.
 - At the end: compress, upload, check it is in S3, then delete the local copy. Retry on failure.
 - On restart, the server uploads anything a crash left behind.
 - Session pages only have a video player today. Show an audio player when there is no video.
-- The intro clip's sound is **not** in this recording: SmallWebRTC accepts one audio track. Solve it with video.
+- The intro clip's sound: the page sends it in the mic's place until the mic is turned on (phase 2), so it is in the
+  recording. The agent doesn't listen to the learner until its opening, which comes after the intro.
 
 **Done when:** 20 test calls in a row, including a closed tab, a dropped network and a killed process, each leave a
 complete transcript, a playable audio file within 1 s of the right length, usage and a report.
+
+**Progress (2026-12-15).**
+
+- Start delay: the page reports click to connected on its own clock (`call-timing`), the agent adds connected (and the
+  opening's release) to its first word on its own (`calls/start_timing.py`): a `[voice-start]` log line, a `call.start`
+  span in Langfuse, and `start-timing` to the page. The two clocks are never compared.
+- Latency in Langfuse is Pipecat's own: each turn span has `turn.user_bot_latency_seconds`, and the STT, brain and
+  voice spans their time to first byte.
+- Usage: the web stores provider names as they come, so `pipecat` needs no change there.
+- The gate: `agent/lab/soak.py` runs calls in turn (normal, closed tab, normal, dropped network, killed process)
+  against the lab with `LAB_BRAIN=standin` (scripted brain: `chat/`'s gateway key is expired) and a stand-in S3, and
+  checks each call's report, transcript times, audio length against the call and usage.
+- **Gate passed: 20 of 20 calls** left a report with the right status (COMPLETED, ABANDONED for a closed tab after its
+  30 s, FAILED for a killed process), a transcript with `spokenAt` on every line, usage, and an audio file within 1 s of
+  the call (normal 0.1-0.2 s short; a dropped network 0.4-0.7 s long, its time away kept as silence; a closed tab
+  exact). A killed process lost 4.6-5.0 s, its unsaved last chunk (`CHUNK_SECONDS=5`).
+- Start delay in Chrome against the lab: click to connected 2.1 s, then 1.1 s to the first word (stand-in brain): 3.1 s.
+  The agent counts its part from the page's `call-timing` (the page is "connected" only once the agent is ready, about
+  1.9 s after the network connection; counting from that double-counted it).
 
 ## Phase 5: run it on a real server
 

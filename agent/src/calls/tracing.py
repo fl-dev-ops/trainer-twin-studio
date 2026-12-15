@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import os
+from typing import Any
 
 from loguru import logger
 
@@ -67,6 +68,17 @@ def call_attributes(settings: CallSettings) -> dict[str, str | list[str]]:
         tags.append(environment)
     attributes["langfuse.tags"] = tags
     return attributes
+
+
+def record_start(settings: CallSettings, timing: dict[str, int]) -> None:
+    """The call's start delay as its own span (calls.start_timing), beside the conversation's, when traces are on."""
+    if _provider is None:
+        return
+    from opentelemetry import trace
+
+    attributes: dict[str, Any] = {**call_attributes(settings)}
+    attributes.update({f"start.{name}": value for name, value in timing.items()})
+    trace.get_tracer("trainertwin.calls").start_span("call.start", attributes=attributes).end()
 
 
 def flush_traces() -> None:
