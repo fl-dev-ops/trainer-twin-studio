@@ -315,3 +315,18 @@ def test_the_brain_gets_the_same_signals_and_headers_as_from_livekit(monkeypatch
         "x-trainertwin-runtime-token": "agent-only",
         "Authorization": "Basic b3JnOnNlcnZpY2U=",
     }
+
+
+async def test_a_failed_brain_is_covered_by_a_spoken_line_and_ends_the_call_after_three(make_call):
+    call = make_call()
+    await call._brain_failed()
+    await call._brain_failed()  # a burst of errors is one failure
+    spoken = [item.args[0].text for item in call._worker.queue_frame.await_args_list]
+    assert spoken == [call_module.BRAIN_FAILED_LINE]
+    for _ in range(2):
+        call._brain_failed_at = 0.0
+        await call._brain_failed()
+    await asyncio.sleep(0.02)
+    assert call._worker.queue_frame.await_count == 2
+    assert call.lines == [call_module.BRAIN_GAVE_UP_LINE]
+    assert (call.result.status, call.result.reason) == ("FAILED", "brain unavailable")

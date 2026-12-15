@@ -75,6 +75,11 @@ GOODBYE_PLAYOUT_TIMEOUT = 20.0
 UNUSED_CALL_SECONDS = 120.0  # a call whose browser never arrives ends by itself
 REJOIN_SECONDS = 30.0  # a refreshed page, or a lost network, has this long to come back
 MAX_TYPED_CHARACTERS = 8_000
+# When the brain fails for good (after its own retries), the learner hears this instead of silence.
+BRAIN_FAILED_LINE = "Sorry, I lost you for a second there. Could you say that again?"
+BRAIN_GAVE_UP_LINE = "Sorry, I'm having trouble on my side. Let's try this again in a little while."
+BRAIN_FAILURES_TO_END = 3  # in a row; LiveKit's session also closes after three
+BRAIN_ERROR_BURST_SECONDS = 3.0  # errors this close together are one failure
 
 
 class BrainLLM(OpenAILLMService):
@@ -167,6 +172,8 @@ class Call:
         self._worker: PipelineWorker | None = None
         self._speech: SpeechTracker | None = None
         self._turn = 0
+        self._brain_failed_at = 0.0
+        self._brain_failures = 0
 
     # ---- rules ----
 
@@ -298,7 +305,7 @@ class Call:
             idle_timeout_secs=None,  # our own silence and deadline rules end calls
         )
         self._worker, self._speech = worker, speech
-        self._bind(transport, worker, users, assistants, speech, latency)
+        self._bind(transport, worker, llm, users, assistants, speech, latency)
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
         try:
@@ -307,7 +314,7 @@ class Call:
             await self._disconnected(worker)  # it also ends by itself when a service fails for good
             await connection.disconnect()
 
-    def _bind(self, transport, worker, users, assistants, speech, latency) -> None:
+    def _bind(self, transport, worker, llm, users, assistants, speech, latency) -> None:
         @transport.event_handler("on_client_connected")
         async def on_connected(_transport, _client):
             await self._connected()
@@ -338,6 +345,8 @@ class Call:
 
         @assistants.event_handler("on_assistant_turn_stopped")
         async def on_assistant_stopped(_aggregator, message):
+            if message.content and message.content.strip() not in (BRAIN_FAILED_LINE, BRAIN_GAVE_UP_LINE):
+                self._brain_failures = 0
             if message.content:
                 # When its sound started, not when the brain started writing.
                 started = max(_epoch(message.timestamp) or 0, speech.last_started_at or 0) or None
@@ -347,6 +356,8 @@ class Call:
         @worker.event_handler("on_pipeline_error")
         async def on_error(_worker, frame: ErrorFrame):
             logger.error("Call {}: {}", self.settings.session_id, frame.error)
+            if frame.processor is llm:
+                await self._brain_failed()
             await self._opening_done()  # a failed opening must not leave the learner unheard
 
         @latency.event_handler("on_latency_breakdown")
@@ -435,6 +446,24 @@ class Call:
         self._turn += 1
         await self._say_transcript("user", text, time.time())
         await self._ask_brain("user", text)
+
+    async def _brain_failed(self) -> None:
+        """Say so instead of going quiet; after several failures in a row, end the call."""
+        now = time.monotonic()
+        if not self.input_allowed() or now - self._brain_failed_at < BRAIN_ERROR_BURST_SECONDS or self._worker is None:
+            return
+        self._brain_failed_at = now
+        self._brain_failures += 1
+        if self._brain_failures < BRAIN_FAILURES_TO_END:
+            await self._worker.queue_frame(TTSSpeakFrame(BRAIN_FAILED_LINE))
+            return
+        self._ending = True
+        self._spawn(self._give_up())
+
+    async def _give_up(self) -> None:
+        await self._speak_line(BRAIN_GAVE_UP_LINE, 15)
+        await self._tell_browser({"type": "session-ended", "status": "failed"})
+        await self._finish("FAILED", "brain unavailable")
 
     async def _speak_line(self, line: str, timeout: float) -> None:
         """One of our fixed lines, heard to the end: nothing the learner does cuts it off."""
