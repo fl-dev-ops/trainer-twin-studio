@@ -23,7 +23,7 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 
 from calls.call import Call
-from calls.settings import MAX_MESSAGE, CallSettings
+from calls.settings import MAX_MESSAGE, CallSettings, ice_servers
 from calls.tracing import flush_traces, start_tracing
 from calls.turn_detector import load as load_turn_models
 from calls.usage_meter import build_reporter
@@ -33,7 +33,7 @@ from usage import UsageReporter
 class Worker:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._reader, self._writer = reader, writer
-        self._handler = SmallWebRTCRequestHandler()
+        self._handler = SmallWebRTCRequestHandler(ice_servers=ice_servers())
         self._call: Call | None = None
         self._running: asyncio.Task[None] | None = None
         self._usage: UsageReporter | None = None

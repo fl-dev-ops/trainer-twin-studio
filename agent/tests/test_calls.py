@@ -353,3 +353,13 @@ async def test_a_failed_brain_is_covered_by_a_spoken_line_and_ends_the_call_afte
     assert call._worker.queue_frame.await_count == 2
     assert call.lines == [call_module.BRAIN_GAVE_UP_LINE]
     assert (call.result.status, call.result.reason) == ("FAILED", "brain unavailable")
+
+
+def test_ice_servers_default_to_stun_and_take_turn():
+    from calls.settings import ice_servers
+
+    assert [s.urls for s in ice_servers("")] == ["stun:stun.l.google.com:19302"]
+    turn = ice_servers('[{"urls": ["turn:turn.example:3478"], "username": "u", "credential": "c"}]')
+    assert (turn[0].urls, turn[0].username, turn[0].credential) == (["turn:turn.example:3478"], "u", "c")
+    with pytest.raises(ValueError):
+        ice_servers('{"urls": "stun:x"}')

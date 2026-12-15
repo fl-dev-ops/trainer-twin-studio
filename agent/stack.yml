@@ -12,6 +12,7 @@ services:
       WEB_URL: ${WEB_URL:-https://dash.trainertwin.com}
       # The web's pages that connect browsers to calls (CORS): the apex and every subdomain (dash, each organisation).
       CALL_ORIGINS: ${CALL_ORIGINS:-https://trainertwin.com,https://*.trainertwin.com}
+      CALL_ICE_SERVERS: ${CALL_ICE_SERVERS:-}
       TTS_SERVICE_URL: ${TTS_SERVICE_URL:-https://tts.trainertwin.com}
       TTS_API_KEY: ${TTS_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
