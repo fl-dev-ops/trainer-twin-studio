@@ -63,7 +63,7 @@ Successful teardown returns focus
 to the intro button, while failures remain retryable in the call panel. The panel is at most 340px wide and is
 bounded by viewport safe areas. The caption area keeps a fixed 62px height from Connecting onwards, so the layout never jumps. The two latest captions wrap in full and scroll if needed. Trusted resize
 messages accept integers 64–4096px.
-LiveKit audio tracks drive the shared Twin-session green/orange glow renderer. Photos remain in colour; initials
+The call's audio tracks (the agent's voice and the mic) drive the shared Twin-session green/orange glow renderer. Photos remain in colour; initials
 appear when no photo is available.
 The call has no header. A status row under the portrait shows a dot and one of CONNECTING, SPEAKING or LISTENING (the agent's thinking state reads as Listening).
 Compact captions follow Portfolio v4’s last-two-entry presentation with an older-entry fade.
@@ -75,7 +75,7 @@ not trainer or visitor data.
 The portrait is preloaded by the hosted HTML and loaded eagerly/high-priority while the iframe is still closed.
 On first reveal the photo, heading, input and CTA independently fade/translate upward/downward, without scaling.
 Controls become interactive when the outer surface settles, preventing moving-target clicks during expansion.
-LiveKit audio is unlocked from the original call-start gesture before network awaits. There is no standalone sound
+The agent's audio is unlocked from the original call-start gesture before network awaits. There is no standalone sound
 button; if a browser later blocks playback, a short message asks the visitor to tap the widget to retry audio.
 The transparent name field keeps browser autofill paint clipped to text. Failed starts show “We couldn’t start the
 conversation.” and a retry action. Safe failure guidance remains available through the title’s `aria-description`.
@@ -183,14 +183,14 @@ If needed, provision Chromium with the existing Playwright CLI before running.
 It starts independent customer and widget origins on ports 43181 and 43182.
 `e2e/server.ts` is a concrete cross-origin fixture with restrictive
 `frame-ancestors`, exact handshake checks and a synthetic live-call flag.
-It is a loader test, **not a real LiveKit/provider or backend verification**.
+It is a loader test, **not a real voice agent, provider or backend verification**.
 
 `build.ts` minifies the loader into `web/public/widgets/v1.js`. That artifact
 must be checked in so direct Next development/e2e servers can serve installation
 scripts. A unit test compares it byte-for-byte against a fresh in-memory build.
 The hosted build uses `src/widget.ts` (iframe handshake and call lifecycle), `src/widget-view.tsx` (React screen shell),
 and `src/widget.css`. It emits `web/public/widgets/voice-v1.js` and `web/public/widgets/voice-v1.css`.
-React and LiveKit are bundled only in the hosted client. `src/loader.ts` remains the small framework-independent
+React and Pipecat's call client are bundled only in the hosted client. `src/loader.ts` remains the small framework-independent
 launcher script.
 
 Deployment checklist, keys, migrations and rollback: [production runbook](../docs/runbooks/public-twins-and-widgets.md).

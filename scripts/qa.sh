@@ -20,7 +20,7 @@ if [[ "$mode" == full ]]; then
     echo 'Start the local S3 emulator on port 9100 before running full QA. See README.md.' >&2
     exit 1
   fi
-  export E2E_LOCAL_LIVEKIT=0
+  export E2E_LOCAL_VOICE=0
   export BETTER_AUTH_SECRET=local-qa-only-better-auth-secret-for-tests
   (cd web && bun run test:setup)
 fi

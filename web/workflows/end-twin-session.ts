@@ -1,5 +1,5 @@
 // Workflow: end a twin session.
-// After a twin call ends (learner or calibration): closes its LiveKit room, charges the call (learner credits, or the
+// After a twin call ends (learner or calibration): ends its voice call, charges the call (learner credits, or the
 // org's for admin and team), then a learner call's report: waits for the voice agent's final transcript and writes
 // the summary, topics and questions. Started by lib/session-end.ts; steps in ./steps/session-end.ts and
 // ./steps/twin-session-report.ts.
@@ -15,7 +15,7 @@ const TRANSCRIPT_INTERVAL = "10s";
 
 export async function endTwinSession(sessionId: string) {
   "use workflow";
-  // A room that won't close (LiveKit down past the retries) doesn't hold up the charge and the report.
+  // A call that won't end (the agent server down past the retries) doesn't hold up the charge and the report.
   await closeRoom(sessionId).catch(() => undefined);
   await chargeCall(sessionId);
   // A calibration (specs/practice.md rule 14): no learner report; scored once the agent's final transcript is in.

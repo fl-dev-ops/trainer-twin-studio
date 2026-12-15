@@ -6,7 +6,7 @@
     GET   /health
 
 Browsers reach the offer routes from the web's pages, another origin: those answer CORS for CALL_ORIGINS (comma
-separated; default the WEB_URL's origin).
+separated; `https://*.example.com` covers every organisation's subdomain; default the WEB_URL's origin).
 
 Each call runs in its own process (calls.processes). When it ends, for any reason, the web gets its report.
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -153,13 +154,20 @@ class Calls:
         task.add_done_callback(done)
 
 
-def call_origins() -> list[str]:
-    """The web pages that may connect a browser to a call."""
+def call_origins() -> tuple[list[str], str | None]:
+    """The web pages that may connect a browser to a call: exact origins, and one pattern for `scheme://*.domain` ones
+    (learners practise on their organisation's subdomain)."""
     given = [origin.strip().rstrip("/") for origin in os.getenv("CALL_ORIGINS", "").split(",") if origin.strip()]
-    if given:
-        return given
-    web = urlsplit(os.getenv("WEB_URL", "").strip())
-    return [f"{web.scheme}://{web.netloc}"] if web.scheme and web.netloc else []
+    if not given:
+        web = urlsplit(os.getenv("WEB_URL", "").strip())
+        given = [f"{web.scheme}://{web.netloc}"] if web.scheme and web.netloc else []
+    exact = [origin for origin in given if "*" not in origin]
+    wildcards = []
+    for origin in given:
+        scheme, _, host = origin.partition("://*.")
+        if "*" in origin and host and "*" not in host:
+            wildcards.append(rf"{re.escape(scheme)}://[a-z0-9-]+(\.[a-z0-9-]+)*\.{re.escape(host)}")
+    return exact, (f"^({'|'.join(wildcards)})$" if wildcards else None)
 
 
 def create_app(*, on_finished: Finished = report) -> FastAPI:
@@ -174,8 +182,9 @@ def create_app(*, on_finished: Finished = report) -> FastAPI:
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     # Only the call routes a browser uses; no cookies, so a page can't act with another site's login.
+    exact, pattern = call_origins()
     app.add_middleware(
-        CORSMiddleware, allow_origins=call_origins(), allow_methods=["POST", "PATCH"],
+        CORSMiddleware, allow_origins=exact, allow_origin_regex=pattern, allow_methods=["POST", "PATCH"],
         allow_headers=["Authorization", "Content-Type"], max_age=600,
     )
     app.state.calls = calls

@@ -64,7 +64,7 @@ async function withRetries<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
 }
 
 /**
- * Calibration call (V2 prototype "Talk to my twin"): a real LiveKit session with the agent's persona, through
+ * Calibration call (V2 prototype "Talk to my twin"): a real voice call with the agent's persona, through
  * the same session API as /talk. With `twin`, the call is saved as a twin calibration and every rating is stored
  * (twin tRPC); without it (role plays) ratings live only in this page.
  */

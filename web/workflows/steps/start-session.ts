@@ -12,7 +12,7 @@ export async function open(input: StartSessionInput) {
 }
 open.maxRetries = 0;
 
-/** The LiveKit room, the agent's dispatch and the recording; closes the session when that fails. */
+/** The call, reserved on the agent server; closes the session when that fails. */
 export async function connect(input: StartSessionInput, session: OpenedSession) {
   "use step";
   return connectVoice(input, session);

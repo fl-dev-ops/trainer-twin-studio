@@ -57,7 +57,7 @@ export async function setMemberDisabled(input: { orgId: string; memberId: string
     return person;
   });
   if (!input.disabled) return;
-  // Calls in progress: close the LiveKit room and keep what was said (status abandoned, like any other ended call).
+  // Calls in progress: end the voice call and keep what was said (status abandoned, like any other ended call).
   const open = await db.interviewSession.findMany({
     where: { orgId: input.orgId, userId: person.userId, status: { in: ["activating", "active"] } },
     select: { id: true },

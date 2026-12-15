@@ -36,13 +36,13 @@ application/
 ### Sessions
 
 - Learners open a practice link (`https://<org>.<domain>/s/<shareCode>`) or an integration
-  starts a session through `POST /api/v1/sessions`; the Studio dispatches the LiveKit agent
-  and returns a participant token (voice) or a runtime token (chat).
-- The voice agent joins the LiveKit room, streams the learner over Deepgram STT, and runs
+  starts a session through `POST /api/v1/sessions`; the Studio reserves the call on the voice agent's server
+  (`web/lib/voice.ts`) and returns its call token and address (voice) or a runtime token (chat).
+- The browser connects to the voice agent directly (Pipecat, WebRTC); the agent streams the learner over Deepgram STT, and runs
   the interview runtime in `web/lib/runtime` (analyze → deterministic policy → persona
   render) over the Studio's `/api/v1` chat endpoint; responses are spoken through the
   VoxCPM2.
-- Evidence coverage streams to the UI; audio egress lands in S3 as the session recording.
+- Evidence coverage streams to the UI; the agent uploads the call's audio to S3 as the session recording.
 - `InterviewSession` rows in Postgres pin the exact persona/agent versions used.
 
 ## Run (four processes)
@@ -166,8 +166,8 @@ learner, Studio, widget, and Copilot HTTP journeys, and `bun run test:workspace`
 Playwright saves failure traces and screenshots in `web/e2e/.results/`. From `web/`, open the main browser
 report with `bunx playwright show-report e2e/.report`.
 
-With `livekit-server --dev` running locally, use
-`E2E_LOCAL_LIVEKIT=1 bun run test:e2e e2e/learner-journey.spec.ts` to exercise room admission and session
+With the agent's call server running locally (`cd agent && uv run python -m calls`), use
+`E2E_LOCAL_VOICE=1 bun run test:e2e e2e/learner-journey.spec.ts` to exercise call admission and session
 finalization. The browser journey uses a test chat admission endpoint.
 
 ## Versioning model

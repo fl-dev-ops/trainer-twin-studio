@@ -15,5 +15,5 @@ const embedded = location.pathname === "/embed/preview";
 mount(root, parseConfig({
   agentId: "preview", parentOrigin: location.origin, name: "Practice Coach", trainerName: "Vasanth",
   photoUrl: new URL("/preview/portrait", location.origin).href,
-  welcome: "Talk to my AI twin", accentColor: "#111111", maxSeconds: 180, livekitUrl: "ws://localhost",
+  welcome: "Talk to my AI twin", accentColor: "#111111", maxSeconds: 180,
 }), { ...(states.get(state ?? "") ?? { phase: "ready" }), embedded });

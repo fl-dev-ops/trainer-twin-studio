@@ -12,7 +12,7 @@ function authorized(request: Request) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-/** Usage ingest for internal producers (LiveKit agent, chat, copilot). See lib/usage.ts. */
+/** Usage ingest for internal producers (voice agent, chat, copilot). See lib/usage.ts. */
 export async function POST(request: Request) {
   if (!authorized(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
 

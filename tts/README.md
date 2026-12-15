@@ -1,9 +1,9 @@
 # TrainerTwin TTS
 
-VoxCPM2 zero-shot voice cloning behind an **OpenAI-compatible API**, built for the TrainerTwin voice agent (LiveKit) and browser clients.
+VoxCPM2 zero-shot voice cloning behind an **OpenAI-compatible API**, built for the TrainerTwin voice agent (Pipecat) and browser clients.
 
 ```
-Voice agent (LiveKit) / Next.js ── POST /v1/audio/speech {model, voice, input} ──► this service
+Voice agent (Pipecat) / Next.js ── POST /v1/audio/speech {model, voice, input} ──► this service
                           ◄──────── streamed PCM / complete WAV ──────────┘
                                           │
                                           │ resolve voice (id → presigned URL + transcript)

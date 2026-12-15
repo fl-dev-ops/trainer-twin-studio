@@ -16,7 +16,7 @@ export async function GET() {
   return NextResponse.json({ sessions: await listSessions(trainer.id) });
 }
 
-/** Learner-triggered activation. No runtime or LiveKit resources exist before this call. */
+/** Learner-triggered activation. No runtime token or voice call exists before this call. */
 export async function POST(req: Request) {
   const { org, user } = await resolveSessionUser();
   if (!org || !user) return errorResponse(refusals.signedOut());

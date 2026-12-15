@@ -167,8 +167,12 @@ def test_only_the_web_pages_may_connect_a_browser_from_another_origin(monkeypatc
     assert "access-control-allow-credentials" not in allowed.headers
     refused = client.options("/calls/s1/offer", headers={"Origin": "https://evil.example", **asked})
     assert "access-control-allow-origin" not in refused.headers
-    monkeypatch.setenv("CALL_ORIGINS", "https://a.example, https://b.example/")
-    assert TestClient(create_app()).options("/calls/s1/offer", headers={"Origin": "https://b.example", **asked}).status_code == 200
+    monkeypatch.setenv("CALL_ORIGINS", "https://a.example, https://b.example/, https://*.trainertwin.com")
+    listed = TestClient(create_app())
+    for origin in ("https://b.example", "https://acme.trainertwin.com", "https://dash.eu.trainertwin.com"):
+        assert listed.options("/calls/s1/offer", headers={"Origin": origin, **asked}).status_code == 200, origin
+    for origin in ("https://trainertwin.com.evil.example", "https://eviltrainertwin.com", "http://acme.trainertwin.com"):
+        assert "access-control-allow-origin" not in listed.options("/calls/s1/offer", headers={"Origin": origin, **asked}).headers, origin
 
 
 def test_a_call_whose_process_dies_is_still_reported(server):

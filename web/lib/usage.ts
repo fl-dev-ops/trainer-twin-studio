@@ -55,7 +55,7 @@ export const usageInputSchema = z.discriminatedUnion("kind", [
     items: z.array(item).min(1).max(50),
     meta: meta.optional(),
   }).strict(),
-  // Running totals from a long-lived producer (LiveKit agent job): server stores only the increase.
+  // Running totals from a long-lived producer (a voice call): server stores only the increase.
   z.object({
     kind: z.literal("snapshot"),
     source: z.enum(USAGE_SOURCES),

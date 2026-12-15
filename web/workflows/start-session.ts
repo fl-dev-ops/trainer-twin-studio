@@ -1,6 +1,6 @@
 // Workflow: start a session.
 // Starts a learner's or team member's call: checks access and minutes (at least MIN_START_MINUTES) and creates the
-// session, then for voice opens its LiveKit room and dispatches the agent. Run by POST /api/sessions (lib/run-session-start.ts).
+// session, then for voice reserves the call on the agent server. Run by POST /api/sessions (lib/run-session-start.ts).
 
 import type { SessionStart, StartSessionInput } from "@/lib/session-activation";
 import { connect, open } from "./steps/start-session";

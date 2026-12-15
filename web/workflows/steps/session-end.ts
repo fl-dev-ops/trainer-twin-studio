@@ -9,7 +9,7 @@ import { claimReport, closeSessionRoom, reportFor } from "@/lib/session-close";
  * nothing that's already done.
  */
 
-/** Closes the LiveKit room, the agent's dispatch and the recording (retried; already gone counts as done). */
+/** Ends the call on its agent server (retried; already gone counts as done). */
 export async function closeRoom(sessionId: string): Promise<void> {
   "use step";
   await closeSessionRoom(sessionId);

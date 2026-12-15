@@ -7,7 +7,7 @@ import { startSessionEnd } from "@/lib/session-end";
 /**
  * Ends a call: saves its end right away (status, transcript, evidence; the call charged to the learner's or the org's
  * credits), then, when its status changed (it just ended, or became completed), starts its kind's end workflow
- * (lib/session-end.ts: end-twin-session or end-roleplay-session): close the LiveKit room, charge (once), the report.
+ * (lib/session-end.ts: end-twin-session or end-roleplay-session): end the voice call, charge (once), the report.
  */
 export async function closeInterviewSession(
   sessionId: string,
