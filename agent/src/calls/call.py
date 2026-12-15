@@ -79,6 +79,7 @@ OPENING_RELEASE_TIMEOUT = 60.0
 OPENING_SPOKEN_TIMEOUT = 30.0
 GOODBYE_PLAYOUT_TIMEOUT = 20.0
 UNUSED_CALL_SECONDS = 120.0  # a call whose browser never arrives ends by itself
+DISCONNECT_SECONDS = 5.0  # longest wait to close a connection; see let_go
 REJOIN_SECONDS = 30.0  # a refreshed page, or a lost network, has this long to come back
 MAX_TYPED_CHARACTERS = 8_000
 # When the brain fails for good (after its own retries), the learner hears this instead of silence.
@@ -86,6 +87,17 @@ BRAIN_FAILED_LINE = "Sorry, I lost you for a second there. Could you say that ag
 BRAIN_GAVE_UP_LINE = "Sorry, I'm having trouble on my side. Let's try this again in a little while."
 BRAIN_FAILURES_TO_END = 3  # in a row; LiveKit's session also closes after three
 BRAIN_ERROR_BURST_SECONDS = 3.0  # errors this close together are one failure
+
+
+async def let_go(connection: SmallWebRTCConnection, session_id: str) -> None:
+    """Close a connection, but never wait on it for long. Pipecat 1.18's own timeout for a browser that never
+    finished connecting cancels itself while closing, so aiortc's close never completes and every later
+    disconnect() waits for it forever: the call would then never end, nor report, nor free its place."""
+    try:
+        async with asyncio.timeout(DISCONNECT_SECONDS):
+            await connection.disconnect()
+    except TimeoutError:
+        logger.warning("Call {}: its connection did not close in {}s; leaving it", session_id, DISCONNECT_SECONDS)
 
 
 class BrainLLM(OpenAILLMService):
@@ -347,7 +359,7 @@ class Call:
             if screen is not None:
                 screen.cancel()
             await self._disconnected(worker)  # it also ends by itself when a service fails for good
-            await connection.disconnect()
+            await let_go(connection, self.settings.session_id)
 
     async def _read_screen(self, connection: SmallWebRTCConnection) -> None:
         """Keeps the latest frame of the learner's screen share, while the observer wants one.

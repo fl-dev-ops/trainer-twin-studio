@@ -363,3 +363,17 @@ def test_ice_servers_default_to_stun_and_take_turn():
     assert (turn[0].urls, turn[0].username, turn[0].credential) == (["turn:turn.example:3478"], "u", "c")
     with pytest.raises(ValueError):
         ice_servers('{"urls": "stun:x"}')
+
+
+async def test_a_connection_that_never_closes_does_not_hold_the_call(monkeypatch):
+    import asyncio
+
+    from calls import call as call_module
+
+    monkeypatch.setattr(call_module, "DISCONNECT_SECONDS", 0.05)
+
+    class Stuck:
+        async def disconnect(self):
+            await asyncio.Event().wait()  # like aiortc's close after Pipecat's connect timeout
+
+    await asyncio.wait_for(call_module.let_go(Stuck(), "call-1"), 1)
