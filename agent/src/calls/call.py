@@ -50,6 +50,8 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from calls.answers import SUBMISSION_PREFIX, CodeParts, Whiteboards, multiple_choice
+from calls.recording import CallRecording
+from calls.recording import enabled as recording_enabled
 from calls.rules import (
     GOODBYE_LEAD_SECONDS,
     SILENCE_CUTOFF_SECONDS,
@@ -178,6 +180,8 @@ class Call:
         self._brain_failed_at = 0.0
         self._brain_failures = 0
         self._learner_speaking = False
+        self._learner_started_at: float | None = None
+        self._recording = CallRecording(settings) if recording_enabled() else None
         self._screen = None if settings.anonymous else ScreenFeedbackRuntime(
             name=settings.session_id,
             quiet=lambda: self._worker is not None and self._quiet() and not self._learner_speaking,
@@ -218,6 +222,8 @@ class Call:
             await self._stop_tasks()
             if self._screen is not None:
                 await self._screen.close()
+            if self._recording is not None:
+                self._recording.close()
             logger.info("Call {} finished: {} ({})", self.settings.session_id, self.result.status, self.result.reason)
         return self.result
 
@@ -304,8 +310,9 @@ class Call:
         )
         release = SentenceRelease(idle_s=float(os.getenv("TTS_IDLE_FLUSH_MS", "200")) / 1000)
         voice = build_voice(self.settings.voice)
+        recorder = [self._recording.recorder()] if self._recording is not None else []
         pipeline = Pipeline([
-            transport.input(), stt, users, llm, release, voice, transport.output(), assistants,
+            transport.input(), stt, users, llm, release, voice, transport.output(), *recorder, assistants,
         ])
         speech, latency = SpeechTracker(llm, assistants), UserBotLatencyObserver()
         observers = [speech, latency]
@@ -380,6 +387,7 @@ class Call:
         @users.event_handler("on_user_turn_started")
         async def on_user_started(*_args):
             self._learner_speaking = True
+            self._learner_started_at = time.time()
             self._cancel_silence()
 
         @users.event_handler("on_user_turn_stopped")
@@ -387,7 +395,10 @@ class Call:
             self._learner_speaking = False
             if message.content:
                 self._turn += 1
-                await self._say_transcript("user", message.content, _epoch(message.timestamp))
+                # When they began to speak: the web places key moments in the recording by it.
+                began = self._learner_started_at or _epoch(message.timestamp)
+                await self._say_transcript("user", message.content, began)
+            self._learner_started_at = None
 
         @users.event_handler("on_user_turn_idle")
         async def on_idle(_aggregator):
@@ -611,6 +622,8 @@ class Call:
         if spoken_at:
             line["spokenAt"] = round(spoken_at * 1000)
         self.result.transcript.append(line)
+        if self._recording is not None:
+            self._recording.line(line)
         if self._on_line is not None:
             self._on_line(line)
         if not text.startswith(SUBMISSION_PREFIX):  # the page already shows its own answer

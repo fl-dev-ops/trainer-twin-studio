@@ -86,8 +86,18 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
 - Live calls on the test page (2026-12-15): code in three parts out of order is joined right; a signed whiteboard result
   is accepted once and a replay refused; neither shows as a caption. Silence: nudge after 63 s, goodbye and end
   (ABANDONED) at 120 s. Every ending now sends `session-ended` with its status and reason, so the page can say why.
+- Audio recording (2026-12-15), `agent/src/calls/recording.py`: Pipecat's own `AudioBufferProcessor` after the speaker,
+  learner and agent mixed, written to disk every 5 s (memory flat at 236 MB through a 130 s call). A reloaded page
+  continues the same file, with silence for the time away. At the end the server makes an AAC `.m4a` (24 kHz mono,
+  48 kbps, about 200 KB a minute), checks its length, uploads to `{S3_BASE_PREFIX}/{orgId}/recordings/...` (the egress
+  layout, so `orgOwnKey` accepts it), checks it in S3, then sends a second webhook with only `audio_s3_key` and
+  `report.recordingStartedAt`, then deletes the local copy. The transcript is kept beside it: if the server dies, its
+  next start sends the lost report (ABANDONED) and the recording. Tested against a stand-in S3 (moto) with refresh, a
+  killed call process (lost at most the last 5 s), and a killed server. The file's 0:00 is its first sound; agent lines
+  fall within 0.2 s of their place in the file, learner lines within about 1 s (a turn starts at its first word).
+  On when a bucket is set; the test page never uploads to the real S3 (`LAB_S3_URL` for a stand-in).
 - Left for later phases: the web must handle `session-ended` with status `failed`, send `userId` (Langfuse user) and the
-  surface state as a call message; ICE servers for a real server (phase 5); specs still describe the LiveKit agent.
+  surface state as a call message, and show an audio player for `s3AudioKey` when there is no video; ICE servers for a real server (phase 5); specs still describe the LiveKit agent.
 
 **One process per call, measured on the Mac Mini (2026-12-14).** The server itself uses about 70 MB and stays there after
 10 calls. A waiting process uses about 210 MB, a call at most 245 MB in these short calls. Four calls at once all heard

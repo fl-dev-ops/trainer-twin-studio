@@ -12,3 +12,6 @@ logs/
 .env.*
 .DS_Store
 
+recordings/
+.lab-recordings/
+models/

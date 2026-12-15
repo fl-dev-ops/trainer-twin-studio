@@ -7,6 +7,7 @@ services:
       PORT: ${PORT:-8080}
       MAX_CALLS: ${MAX_CALLS:-4}
       MAX_CALL_MEMORY_MB: ${MAX_CALL_MEMORY_MB:-1024}
+      RECORDINGS_DIR: /app/recordings
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
       WEB_URL: ${WEB_URL:-https://dash.trainertwin.com}
       TTS_SERVICE_URL: ${TTS_SERVICE_URL:-https://tts.trainertwin.com}
@@ -27,6 +28,9 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_ENVIRONMENT: ${LANGFUSE_ENVIRONMENT:-production}
+    volumes:
+      # Recordings wait here until uploaded; one left by a crash is uploaded at the next start.
+      - recordings:/app/recordings
     networks:
       - hostnet
     stop_grace_period: 30s
@@ -40,6 +44,9 @@ services:
         delay: 5s
         max_attempts: 10
         window: 120s
+
+volumes:
+  recordings:
 
 networks:
   hostnet:

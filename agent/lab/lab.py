@@ -39,6 +39,13 @@ load_dotenv(AGENT / ".env", override=True)
 SECRET = os.getenv("LAB_SECRET") or secrets.token_hex(24)  # only for this run
 os.environ["WHITEBOARD_EVALUATION_SIGNING_SECRET"] = SECRET  # the simulated caller signs with LAB_SECRET, as the web would
 os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1", WEB_URL=f"http://127.0.0.1:{PORT}")
+# Made-up calls are never uploaded to the real S3. LAB_S3_URL records them to a stand-in (e.g. moto_server) instead.
+os.environ.update(AWS_S3_BUCKET="", S3_BUCKET="", S3_ENDPOINT_URL="", RECORDINGS_DIR=str(AGENT / ".lab-recordings"))
+if os.getenv("LAB_S3_URL"):
+    os.environ.update(
+        AWS_S3_BUCKET="lab-recordings", S3_ENDPOINT_URL=os.environ["LAB_S3_URL"], AWS_ACCESS_KEY_ID="lab",
+        AWS_SECRET_ACCESS_KEY="lab", AWS_REGION="us-east-1", S3_BASE_PREFIX="lab",
+    )
 # Made-up calls stay out of Langfuse. LAB_TRACES_URL sends them to a stand-in instead, to check the traces.
 os.environ.update(
     LANGFUSE_BASE_URL=os.getenv("LAB_TRACES_URL", ""), LANGFUSE_PUBLIC_KEY="lab", LANGFUSE_SECRET_KEY="lab", LANGFUSE_ENVIRONMENT="lab"
@@ -147,9 +154,13 @@ async def session_only(request: Request) -> dict:
 @app.post("/api/sessions/webhook")
 async def webhook(request: Request) -> dict:
     body = await request.json()
+    if "audio_s3_key" in body:
+        print(f"[recording] {body['session_id']} {body['audio_s3_key']} started {body['report']['recordingStartedAt']}", flush=True)
+        return {"ok": True}
     print(f"[report] {body['session_id']} {body['status']}, {len(body['transcript'])} lines", flush=True)
     for line in body["transcript"]:
-        print(f"[report]   {line['role']}: {line['text'][:100]}", flush=True)
+        at = f" @{line['spokenAt']}" if line.get("spokenAt") else ""
+        print(f"[report]   {line['role']}{at}: {line['text'][:100]}", flush=True)
     return {"ok": True}
 
 

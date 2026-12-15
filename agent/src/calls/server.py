@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from fastapi import FastAPI, Header, HTTPException, Request
 from loguru import logger
 
+from calls import recording
 from calls.processes import CallProcess
 from calls.report import send_report
 from calls.settings import CallResult, CallSettings
@@ -30,7 +31,8 @@ Finished = Callable[[CallSettings, CallResult], Awaitable[object]]
 
 
 async def report(settings: CallSettings, result: CallResult) -> None:
-    await send_report(settings, result.status, result.transcript)
+    if await send_report(settings, result.status, result.transcript):
+        recording.mark_reported(settings.session_id)
 
 
 @dataclass
@@ -122,6 +124,17 @@ class Calls:
         self._spawn(self._on_finished(place.settings, result))
         await place.process.over.wait()
         self.places.pop(place.settings.session_id, None)
+        if recording.enabled():  # after the report: the learner's result must not wait for the upload
+            self._spawn(self._upload(place.settings.session_id))
+
+    async def _upload(self, session_id: str) -> None:
+        directory = recording.directory_of(session_id)
+        if directory.exists():
+            await recording.upload(directory)
+
+    def upload_left_behind(self) -> None:
+        if recording.enabled():
+            self._spawn(recording.upload_left_behind(running=set(self.places)))
 
     def _spawn(self, work: Awaitable[None]) -> None:
         task = asyncio.ensure_future(work)
@@ -141,6 +154,7 @@ def create_app(*, on_finished: Finished = report) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await calls.prepare()
+        calls.upload_left_behind()
         yield
         await calls.close()
 

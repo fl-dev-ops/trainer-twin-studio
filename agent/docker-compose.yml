@@ -5,4 +5,6 @@ services:
     env_file:
       - .env
     network_mode: host  # WebRTC media uses UDP ports chosen per call
+    volumes:
+      - ./recordings:/app/recordings  # recordings waiting for upload survive a restart
     restart: unless-stopped

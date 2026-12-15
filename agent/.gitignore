@@ -5,3 +5,7 @@ __pycache__/
 
 # downloaded turn model (calls/turn_model.py)
 /models/
+
+# call recordings waiting for upload (calls/recording.py)
+/recordings/
+/.lab-recordings/

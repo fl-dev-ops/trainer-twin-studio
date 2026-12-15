@@ -37,6 +37,8 @@ RUN adduser \
 WORKDIR /app
 
 COPY --from=build --chown=appuser:appuser /app /app
+# Owned by the app user, so a volume mounted here starts writable.
+RUN mkdir -p /app/recordings && chown appuser:appuser /app/recordings
 
 USER appuser
 
