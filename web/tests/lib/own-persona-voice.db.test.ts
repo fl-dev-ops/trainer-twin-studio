@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import * as ending from "@/lib/session-end";
 import * as schedule from "@/lib/schedule-org-credits";
 import * as s3 from "@/lib/s3";
@@ -28,7 +28,7 @@ describe.skipIf(!localMinutesDb)("own-persona voice selection and copied twin ov
   const files = new Map<string, Uint8Array | string>();
   const spies: { mockRestore(): void }[] = [];
   let deleting: ReturnType<typeof spyOn<typeof s3, "deleteObject">>;
-  let connecting: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
+  let connecting: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
 
   beforeEach(async () => {
     f = minutesFixture(); await f.create();
@@ -38,8 +38,8 @@ describe.skipIf(!localMinutesDb)("own-persona voice selection and copied twin ov
     files.clear(); globalPersonas.length = 0; globalVoices.length = 0;
     const fetch = globalThis.fetch;
     deleting = spyOn(s3, "deleteObject").mockResolvedValue(undefined);
-    connecting = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({
-      token: "participant", room: "local-room", dispatchId: "local-dispatch", videoEgressId: null, videoS3Key: null,
+    connecting = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({
+      token: "participant", room: "local-room", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash",
     });
     spies.push(deleting, connecting,
       spyOn(s3, "putObject").mockImplementation(async (key, bytes) => { files.set(key, bytes); }),

@@ -16,7 +16,7 @@ import { fundOrg } from "../setup/meteroid";
 import { db, localMinutesDb, minutesFixture, type MinutesFixture } from "../lib/minutes-test-db";
 import { outsideServices } from "./harness";
 
-// Real entry points and DB; Resend/Meteroid/LiveKit/chat are intercepted at the network, not replaced app logic.
+// Real entry points and DB; Resend/Meteroid/voice agent/chat are intercepted at the network, not replaced app logic.
 describe.skipIf(!localMinutesDb)("flow: people first at every entry point", () => {
   let f: MinutesFixture;
   const outside = outsideServices();

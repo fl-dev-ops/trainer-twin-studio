@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as workflow from "workflow/api";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import { z } from "zod";
 import { POST as bootstrap } from "@/app/api/public/widgets/[agentId]/bootstrap/route";
 import { POST as start } from "@/app/api/public/widgets/[agentId]/sessions/route";
@@ -29,7 +29,7 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
   const parent = "https://customer.example";
   const secondParent = "https://another.example:8443";
   const spies: { mockRestore(): void }[] = [];
-  let transport: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
+  let transport: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
   let scheduling: ReturnType<typeof spyOn<typeof workflow, "start">>;
   let bot: { id: string; slug: string };
   const bots = new Map<MinutesFixture, { id: string }>();
@@ -51,11 +51,11 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
       await fundOrg({ orgId: fixture.org.id, minutes: 10 });
     }
     scheduling = spyOn(workflow, "start").mockResolvedValue(undefined as never);
-    transport = spyOn(livekit, "activateLiveKitSession").mockImplementation(async (input) => ({
-      room: input.sessionId, token: "widget-participant", dispatchId: "widget-dispatch", videoEgressId: null, videoS3Key: null,
+    transport = spyOn(voiceCalls, "startVoiceCall").mockImplementation(async (input) => ({
+      room: input.sessionId, token: "widget-participant", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash",
     }));
     const realFetch = globalThis.fetch;
-    spies.push(scheduling, transport, spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined),
+    spies.push(scheduling, transport, spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined),
       spyOn(globalThis, "fetch").mockImplementation((url, init) => {
         if (String(url).includes("meteroid.test")) return realFetch(url, init);
         if (new URL(String(url)).pathname === "/internal/sessions") return Promise.resolve(new Response(null, { status: 204 }));
@@ -331,9 +331,9 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
       roomExists = true;
       connecting.resolve(input.sessionId);
       await release.promise;
-      return { room: input.sessionId, token: "late-participant", dispatchId: "late-dispatch", videoEgressId: null, videoS3Key: null };
+      return { room: input.sessionId, token: "late-participant", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash" };
     });
-    spies.push(spyOn(livekit, "closeLiveKitSession").mockImplementation(async () => { roomExists = false; }));
+    spies.push(spyOn(voiceCalls, "endVoiceCall").mockImplementation(async () => { roomExists = false; }));
     const pending = launch(credentials.grant);
     const id = await connecting.promise;
     expect(await availableOrgSeconds(f.org.id)).toBe(300);
@@ -345,7 +345,7 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
       expect((await pending).status).not.toBe(200);
       await expirePublicCall(id);
       expect(await db.interviewSession.findUniqueOrThrow({ where: { id } })).toMatchObject({
-        status: "abandoned", runtimeTokenHash: null, livekitRoom: null,
+        status: "abandoned", runtimeTokenHash: null, voiceHost: null,
       });
       const ledger = await db.minuteLedger.findMany({ where: { sessionId: id } });
       expect(ledger).toHaveLength(1);
@@ -400,9 +400,9 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
     expect(await db.interviewSession.count({ where: { orgId: f.org.id } })).toBe(count);
     expect(transport).not.toHaveBeenCalled();
   });
-  test("LiveKit failure releases reservation and invalidates runtime credentials", async () => {
+  test("voice agent failure releases reservation and invalidates runtime credentials", async () => {
     const credentials = await grant();
-    transport.mockRejectedValueOnce(new Error("isolated LiveKit unavailable"));
+    transport.mockRejectedValueOnce(new Error("isolated voice agent unavailable"));
     expect((await launch(credentials.grant)).status).toBe(500);
     expect(await availableOrgSeconds(f.org.id)).toBe(600);
     expect(await db.interviewSession.findFirstOrThrow({ where: { orgId: f.org.id } })).toMatchObject({ status: "failed", runtimeTokenHash: null });

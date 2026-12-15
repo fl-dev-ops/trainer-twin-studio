@@ -6,23 +6,12 @@ import * as nextServer from "next/server";
 
 /**
  * Flow tests run the app's real code and database; only the outside services are fake, answered at the network by
- * MSW: Meteroid, Razorpay, Resend (emails), LiveKit (rooms, agent dispatch) and the chat runtime. Every request is recorded, and
+ * MSW: Meteroid, Razorpay, Resend (emails), the voice agent (calls) and the chat runtime. Every request is recorded, and
  * one nobody answers is a failure (`unexpected`), so a flow can't quietly reach a real service.
  */
 
 export type Email = { to: string[]; subject: string; html: string; text?: string; idempotencyKey: string | null };
 type Json = Record<string, unknown>;
-
-const LIVEKIT_REPLIES: Record<string, Json> = {
-  ListRooms: { rooms: [] },
-  CreateRoom: { name: "room", sid: "RM_test" },
-  UpdateRoomMetadata: { name: "room" },
-  ListDispatch: { agentDispatches: [] },
-  CreateDispatch: { id: "AD_test", agentName: "agent", room: "room" },
-  DeleteDispatch: { id: "AD_test" },
-  ListEgress: { items: [] },
-  DeleteRoom: {},
-};
 
 export function outsideServices() {
   const emails: Email[] = [];
@@ -31,7 +20,8 @@ export function outsideServices() {
   const paymentLinkStates = new Map<string, Json | HttpResponse>();
   const refunds = new Map<string, Json[]>();
   const razorpayReads: string[] = [];
-  const livekit: string[] = [];
+  /** Requests to the voice agent server (lib/voice.ts): "start <session>" and "end <session>". */
+  const voiceAgent: string[] = [];
   const chatSessions: string[] = [];
   const unexpected: string[] = [];
   let next = 0;
@@ -64,10 +54,14 @@ export function outsideServices() {
       const invoice = invoices.get(String(params.id));
       return invoice ? HttpResponse.json(invoice) : HttpResponse.json({ error: { description: "The id provided does not exist" } }, { status: 400 });
     }),
-    http.post("https://livekit.test/twirp/:service/:method", ({ params }) => {
-      const method = String(params.method);
-      livekit.push(method);
-      return HttpResponse.json(LIVEKIT_REPLIES[method] ?? {});
+    http.post("http://agent.test/calls", async ({ request }) => {
+      const id = String(((await request.clone().json()) as Json).sessionId);
+      voiceAgent.push(`start ${id}`);
+      return HttpResponse.json({ id, token: `call-token-${id}` }, { status: 201 });
+    }),
+    http.post("http://agent.test/calls/:id/end", ({ params }) => {
+      voiceAgent.push(`end ${params.id}`);
+      return HttpResponse.json({ ended: true });
     }),
     http.post("http://chat.test/internal/sessions", async ({ request }) => {
       chatSessions.push(String(((await request.clone().json()) as Json).sessionId));
@@ -79,7 +73,7 @@ export function outsideServices() {
   let after: { mockRestore(): void } | null = null;
 
   return {
-    emails, paymentLinks, invoices, paymentLinkStates, refunds, razorpayReads, livekit, chatSessions, unexpected,
+    emails, paymentLinks, invoices, paymentLinkStates, refunds, razorpayReads, voiceAgent, chatSessions, unexpected,
     use: server.use.bind(server),
     resetHandlers() { server.resetHandlers(); server.use(...handlers); },
     start() {
@@ -94,7 +88,7 @@ export function outsideServices() {
     },
     /** Clears what was recorded between tests (not the Razorpay registries set up for them). */
     reset() {
-      emails.length = 0; paymentLinks.length = 0; razorpayReads.length = 0; livekit.length = 0; chatSessions.length = 0; unexpected.length = 0;
+      emails.length = 0; paymentLinks.length = 0; razorpayReads.length = 0; voiceAgent.length = 0; chatSessions.length = 0; unexpected.length = 0;
     },
   };
 }

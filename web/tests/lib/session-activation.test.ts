@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import * as sessions from "@/lib/interview-sessions";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 
 import { BEFORE_UPLOAD_REFUSED } from "@/lib/context-upload";
 import { AppError } from "@/lib/errors";
@@ -17,9 +17,7 @@ const sessionRow = () => ({
   resolvedVoiceId: "voice" as string | null,
   compiledSnapshot: null as Prisma.JsonValue,
   agent: { data: {} as Record<string, unknown>, kind: "ROLEPLAY", persona: { voiceId: null as string | null } },
-  livekitRoom: "old-room",
-  livekitDispatchId: "old-dispatch",
-  videoEgressId: null,
+  voiceHost: "http://old-agent" as string | null,
   startedAt: new Date("2026-11-18T10:00:00Z") as Date | null,
   allowedSeconds: 300 as number | null,
   anonymousId: null as string | null,
@@ -50,8 +48,9 @@ mock.module("@/lib/db", () => ({ db, withLock: async (_keys: string[], work: (tx
 const input = { orgId: "org", userId: "learner", mode: "voice" as const };
 const session = { id: "session", runtimeToken: "browser", agentToken: "agent", secondsLeft: 300 } as OpenedSession;
 let activate: ReturnType<typeof spyOn<typeof sessions, "activateSession">>;
-let connect: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
-let close: ReturnType<typeof spyOn<typeof livekit, "closeLiveKitSession">>;
+let connect: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
+let close: ReturnType<typeof spyOn<typeof voiceCalls, "endVoiceCall">>;
+const ice = [{ urls: "stun:stun.test" }];
 const spies: { mockRestore(): void }[] = [];
 beforeEach(() => {
   row = sessionRow();
@@ -63,8 +62,10 @@ beforeEach(() => {
   db.voice.findMany.mockClear();
   db.voice.findMany.mockImplementation(async () => [voice("sample", null)]);
   activate = spyOn(sessions, "activateSession").mockResolvedValue(session);
-  connect = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({ token: "participant", room: "room", dispatchId: "dispatch", videoEgressId: null, videoS3Key: null });
-  close = spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined);
+  connect = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({
+    token: "participant", room: "room", offerUrl: "http://agent/calls/room/offer", iceServers: ice, voiceHost: "http://agent", voiceTokenHash: "hash",
+  });
+  close = spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined);
   db.interviewSession.updateMany.mockClear();
   spies.push(activate, connect, close);
 });
@@ -95,13 +96,16 @@ test("openSession returns not_found for an invalid link, minutes refusals, and t
 });
 
 test("startSessionNow opens before connecting voice and returns credentials with the session", async () => {
-  expect(await startSessionNow(input)).toEqual({ ok: true, session, participantToken: "participant", room: "room" });
+  expect(await startSessionNow(input)).toEqual({
+    ok: true, session, participantToken: "participant", room: "room", voiceUrl: "http://agent/calls/room/offer", iceServers: ice,
+  });
+  expect(db.interviewSession.update).toHaveBeenCalledWith({ where: { id: "session" }, data: { voiceHost: "http://agent", voiceTokenHash: "hash" } });
   expect(activate).toHaveBeenCalledWith(input);
   expect(activate.mock.invocationCallOrder[0]).toBeLessThan(connect.mock.invocationCallOrder[0]);
   expect(connect).toHaveBeenCalledWith(expect.objectContaining({ sessionId: session.id, runtimeToken: session.agentToken, agentKind: "ROLEPLAY", endsAt: Math.floor(new Date("2026-11-18T10:00:00Z").getTime() / 1000) + 300 }));
 });
 
-test("startSessionNow chat returns the conversation token without LiveKit", async () => {
+test("startSessionNow chat returns the conversation token without a call", async () => {
   expect(await startSessionNow({ ...input, mode: "chat" })).toEqual({ ok: true, session, conversationToken: "agent" });
   expect(connect).not.toHaveBeenCalled();
 });
@@ -232,12 +236,12 @@ test("refusing a resumed call never closes or fails it", async () => {
   expect(db.interviewSession.updateMany).not.toHaveBeenCalled();
 });
 
-test("connectVoice closes LiveKit and invalidates a failed session even if closing fails", async () => {
+test("connectVoice ends the call and invalidates a failed session even if ending fails", async () => {
   const failed = db.interviewSession.updateMany;
   const error = new Error("dispatch failed");
   connect.mockRejectedValue(error);
-  close.mockRejectedValue(new Error("room cleanup unavailable"));
+  close.mockRejectedValue(new Error("agent unavailable"));
   await expect(connectVoice(input, session)).rejects.toBe(error);
-  expect(close).toHaveBeenCalledWith({ room: "old-room", dispatchId: "old-dispatch", videoEgressId: null });
+  expect(close).toHaveBeenCalledWith({ sessionId: "session", voiceHost: "http://old-agent" });
   expect(failed).toHaveBeenCalledWith({ where: { id: "session", status: { in: ["activating", "active"] } }, data: { status: "failed", endedAt: expect.any(Date), runtimeTokenHash: null } });
 });

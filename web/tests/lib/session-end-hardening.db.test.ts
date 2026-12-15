@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as workflowApi from "workflow/api";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import { startSessionEnd } from "@/lib/session-end";
 import { sweepStaleCalls } from "@/lib/session-lifecycle";
 import { setMemberDisabled } from "@/lib/members";
@@ -32,7 +32,7 @@ describe.skipIf(!localMinutesDb)("Module 5 end work and report ownership (real d
   beforeEach(async () => {
     f = minutesFixture(); scopedOrg = f.org.id; selections.length = 0; await f.create();
     start = spyOn(workflowApi, "start").mockResolvedValue({ runId: "end-run" } as never);
-    spies.push(start, spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined), spyOn(console, "error").mockImplementation(() => {}));
+    spies.push(start, spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined), spyOn(console, "error").mockImplementation(() => {}));
   });
   afterEach(async () => { for (const spy of spies.splice(0).reverse()) spy.mockRestore(); await f.clean(); });
   const ended = (age: number, extra: Parameters<MinutesFixture["session"]>[0] = {}) => f.session({ endedAt: new Date(Date.now() - age), endWorkAt: null, ...extra });

@@ -1,7 +1,7 @@
 import { errorResponse, refusals } from "@/lib/errors";
 import { db } from "@/lib/db";
 import { requireExternalApi, apiRoute } from "@/lib/external-api";
-import { closeLiveKitSession } from "@/lib/livekit";
+import { endVoiceCall } from "@/lib/voice";
 import { closeInterviewSession } from "@/lib/session-lifecycle";
 
 type Params = { params: Promise<{ id: string }> };
@@ -23,12 +23,12 @@ async function handlePOST(request: Request, { params }: Params) {
   const where = { id, orgId: api.org.id, deletedAt: null, agent: { kind: "ROLEPLAY" as const } };
   const session = await db.interviewSession.findFirst({
     where,
-    select: { id: true, status: true, livekitRoom: true, livekitDispatchId: true, videoEgressId: true },
+    select: { id: true, status: true, voiceHost: true },
   });
   if (!session) return errorResponse(refusals.notFound());
   if (!LIVE.includes(session.status)) return Response.json({ session: { id: session.id, status: session.status } });
 
-  await closeLiveKitSession({ room: session.livekitRoom ?? session.id, dispatchId: session.livekitDispatchId, videoEgressId: session.videoEgressId });
+  await endVoiceCall({ sessionId: session.id, voiceHost: session.voiceHost });
   const deadline = Date.now() + AGENT_END_WAIT_MS;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 500));

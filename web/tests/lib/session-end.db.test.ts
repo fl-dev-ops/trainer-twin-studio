@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as workflow from "workflow";
 import * as workflowApi from "workflow/api";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import * as twinSteps from "@/workflows/steps/twin-session-report";
 import * as roleplaySteps from "@/workflows/steps/roleplay-session-report";
 import * as sessionReports from "@/lib/generate-session-report";
@@ -14,14 +14,14 @@ import { endRoleplaySession } from "@/workflows/end-roleplay-session";
 import { recordSessionUsage } from "@/lib/minutes";
 import { db, localMinutesDb, minutesFixture, type MinutesFixture } from "./minutes-test-db";
 
-// Real session/claim/ledger writes; only the Workflow runtime, LiveKit and model generation are replaced.
+// Real session/claim/ledger writes; only the Workflow runtime, the voice agent and model generation are replaced.
 describe.skipIf(!localMinutesDb)("session end workflows (local database)", () => {
   let f: MinutesFixture;
   let twinAssignmentId: string;
   let runId: string;
   const spies: { mockRestore(): void }[] = [];
   let start: ReturnType<typeof spyOn<typeof workflowApi, "start">>;
-  let close: ReturnType<typeof spyOn<typeof livekit, "closeLiveKitSession">>;
+  let close: ReturnType<typeof spyOn<typeof voiceCalls, "endVoiceCall">>;
   let twinGenerate: ReturnType<typeof spyOn<typeof twinSteps, "generateTwinReport">>;
   let roleplayGenerate: ReturnType<typeof spyOn<typeof roleplaySteps, "generateRoleplayReport">>;
   let sessionGenerate: ReturnType<typeof spyOn<typeof sessionReports, "generateSessionReport">>;
@@ -36,7 +36,7 @@ describe.skipIf(!localMinutesDb)("session end workflows (local database)", () =>
     const assignment = await db.twinAssignment.create({ data: { orgId: f.org.id, agentId: f.twin.id, userId: f.learner.id, minutesLimit: 30, shareCode: `${f.org.id}-twin` } });
     twinAssignmentId = assignment.id;
     start = spyOn(workflowApi, "start").mockResolvedValue({ runId: "started-end-run" } as never);
-    close = spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined);
+    close = spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined);
     twinGenerate = spyOn(twinSteps, "generateTwinReport").mockResolvedValue(twinReport);
     roleplayGenerate = spyOn(roleplaySteps, "generateRoleplayReport").mockResolvedValue(roleplayReport);
     sessionGenerate = spyOn(sessionReports, "generateSessionReport").mockResolvedValue(null);
@@ -62,14 +62,14 @@ describe.skipIf(!localMinutesDb)("session end workflows (local database)", () =>
       status, transcript: spoke ? talked : silent, evidence: { transcriptFinal: true },
       ...(kind === "twin" ? { agentId: f.twin.id, agentSlug: f.twin.slug, twinAssignmentId: calibration ? null : twinAssignmentId } : {}),
       ...(calibration ? { userId: f.trainer.id, allowedSeconds: null } : {}),
-      livekitRoom: "room-s1", livekitDispatchId: "dispatch-s1", videoEgressId: "egress-s1",
+      voiceHost: "http://agent-2.test",
     });
     if (calibration) await db.twinCalibration.create({ data: { sessionId: session.id, createdByUserId: f.trainer.id } });
     expect(await reportFor(session.id)).toBe(expected);
     const run = kind === "twin" ? endTwinSession : endRoleplaySession;
     expect(await run(session.id)).toEqual(calibration ? { status: "ended", calibration: "scored" } : expected ? { status: "ended", report: "completed" } : { status: "ended" });
     if (calibration) expect(await db.twinCalibration.findUniqueOrThrow({ where: { sessionId: session.id } })).toMatchObject({ turns: 1, offTurns: 0, scoredAt: expect.any(Date) });
-    expect(close).toHaveBeenCalledWith({ room: "room-s1", dispatchId: "dispatch-s1", videoEgressId: "egress-s1" }, { strict: true });
+    expect(close).toHaveBeenCalledWith({ sessionId: session.id, voiceHost: "http://agent-2.test" }, { strict: true });
     expect(twinGenerate).toHaveBeenCalledTimes(expected === "twin" ? 1 : 0);
     expect(roleplayGenerate).toHaveBeenCalledTimes(expected === "roleplay" ? 1 : 0);
     expect(sessionGenerate).toHaveBeenCalledTimes(expected === "session" ? 1 : 0);
@@ -121,7 +121,7 @@ describe.skipIf(!localMinutesDb)("session end workflows (local database)", () =>
   });
 
   test("closeInterviewSession saves transcript/evidence and inline charge before start; duplicate end does not start; abandoned → completed does", async () => {
-    const session = await f.session({ status: "active", endedAt: null, startedAt: new Date(Date.now() - 90_000), allowedSeconds: 60, livekitRoom: "room-s1" });
+    const session = await f.session({ status: "active", endedAt: null, startedAt: new Date(Date.now() - 90_000), allowedSeconds: 60, voiceHost: "http://agent-2.test" });
     start.mockImplementation(async () => {
       const row = await db.interviewSession.findUniqueOrThrow({ where: { id: session.id } });
       expect(row.status === "abandoned" || row.status === "completed").toBe(true);

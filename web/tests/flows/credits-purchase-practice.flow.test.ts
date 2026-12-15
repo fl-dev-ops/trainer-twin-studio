@@ -65,7 +65,7 @@ describe.skipIf(!localMinutesDb)("flow: buy credits → assign → practise → 
     if (!first.ok) throw new Error(first.error);
     expect(first?.session.status).toBe("active");
     expect(first?.session.secondsLeft).toBe(600);
-    expect(outside.livekit).toContain("CreateDispatch");
+    expect(outside.voiceAgent.some((request) => request.startsWith("start "))).toBe(true);
     expect(outside.chatSessions).toContain(first!.session.id);
     firstSession = first!.session.id;
 

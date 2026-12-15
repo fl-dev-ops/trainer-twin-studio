@@ -6,10 +6,9 @@ import { finalizeInterviewSession, type SessionEndStatus } from "@/lib/interview
 import { closeInterviewSession } from "@/lib/session-lifecycle";
 import { Prisma } from "@/lib/generated/prisma/client";
 import { db } from "@/lib/db";
-import { recordingStartedAt } from "@/lib/livekit";
 import { usesAgentTranscript } from "@/lib/session-after";
 
-/** Only the LiveKit agent may call this: it holds the shared service secret. */
+/** Only the voice agent may call this: it holds the shared service secret. */
 function authorized(request: Request) {
   const expected = process.env.COPILOT_SERVICE_SECRET;
   const actual = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
@@ -37,8 +36,8 @@ const payloadSchema = z.object({
 });
 
 /**
- * Fixed webhook route for LiveKit agent recording & session finalization.
- * Agent sends recording URLs (audio + video), final status, and the transcript.
+ * The voice agent's reports (agent/src/calls/report.py, recording.py): the final status and transcript when a call ends,
+ * then, separately, the audio recording's key with `report.recordingStartedAt` (epoch ms of its 0:00) once uploaded.
  */
 export async function POST(req: Request) {
   if (!authorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -63,7 +62,7 @@ export async function POST(req: Request) {
     where: {
       OR: [{ id: rawSessionId }, { shareCode: rawSessionId }],
     },
-    select: { id: true, orgId: true, videoEgressId: true, agent: { select: { kind: true, data: true } } },
+    select: { id: true, orgId: true, agent: { select: { kind: true, data: true } } },
   });
 
   if (!session) {
@@ -79,27 +78,22 @@ export async function POST(req: Request) {
         ? "abandoned"
         : undefined;
 
-  // 0:00 of the session video, so key moments can be measured from it (lib/session-report.ts recordingStartOf).
-  const recordingStart = session.videoEgressId ? await recordingStartedAt(session.videoEgressId).catch(() => null) : null;
-
   const updatedEvidence = {
     ...(body.report ?? {}),
     ...(body.video_url ? { videoUrl: body.video_url } : {}),
     // Only a file under this call's org is kept (practice rule 27).
     ...(orgOwnKey(session.orgId, body.video_s3_key) ? { videoS3Key: body.video_s3_key } : {}),
     ...(body.audio_url ? { audioUrl: body.audio_url } : {}),
-    ...(body.audio_s3_key ? { audioS3Key: body.audio_s3_key } : {}),
+    ...(orgOwnKey(session.orgId, body.audio_s3_key) ? { audioS3Key: body.audio_s3_key } : {}),
     ...(body.metrics ? { metrics: body.metrics } : {}),
-    ...(recordingStart ? { recordingStartedAt: recordingStart } : {}),
     ...(agentTranscript ? { transcriptFinal: true } : {}),
   };
 
   const payload = {
     transcript: body.transcript?.length ? body.transcript as Prisma.InputJsonValue : undefined,
     evidence: updatedEvidence as Prisma.InputJsonValue,
-    s3AudioKey: body.audio_s3_key || body.audio_url
-      ? String(body.audio_s3_key || body.audio_url)
-      : undefined,
+    // Only a file under this call's org is kept (practice rule 27).
+    s3AudioKey: orgOwnKey(session.orgId, body.audio_s3_key) ? String(body.audio_s3_key) : undefined,
     replaceTranscript: agentTranscript,
   };
   const finalized = requestedStatus

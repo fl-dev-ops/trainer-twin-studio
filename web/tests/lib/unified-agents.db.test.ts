@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import * as workflow from "workflow/api";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import { attachTwinSkillToMainTwin, supportingCatalog, setSupportingSkills } from "@/lib/agent-skills";
 import { pickSessionPersona, setAgentPersonas } from "@/lib/agent-personas";
 import { createBot, saveBotPublic, saveBotSkills } from "@/lib/bots";
@@ -91,9 +91,9 @@ describe.skipIf(!localMinutesDb)("unified agents: supporting skills and personas
     const realFetch = globalThis.fetch;
     spies.push(
       spyOn(workflow, "start").mockResolvedValue(undefined as never),
-      spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined),
-      spyOn(livekit, "activateLiveKitSession").mockImplementation(async (input) => ({
-        room: input.sessionId, token: "token", dispatchId: "dispatch", videoEgressId: null, videoS3Key: null,
+      spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined),
+      spyOn(voiceCalls, "startVoiceCall").mockImplementation(async (input) => ({
+        room: input.sessionId, token: "token", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash",
       })),
       spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
         if (String(url).includes("meteroid.test")) return realFetch(url, init);

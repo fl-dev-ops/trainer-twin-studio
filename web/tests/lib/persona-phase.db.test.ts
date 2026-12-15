@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import * as end from "@/lib/session-end";
 import * as schedule from "@/lib/schedule-org-credits";
 import * as s3 from "@/lib/s3";
@@ -22,7 +22,7 @@ describe.skipIf(!localMinutesDb)("reusable persona with a short form (real Postg
   let previousSecret: string | undefined;
   const voices: string[] = [];
   const spies: { mockRestore(): void }[] = [];
-  let connecting: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
+  let connecting: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
 
   beforeEach(async () => {
     f = minutesFixture(); other = minutesFixture();
@@ -31,8 +31,8 @@ describe.skipIf(!localMinutesDb)("reusable persona with a short form (real Postg
     previousSecret = process.env.COPILOT_SERVICE_SECRET;
     process.env.COPILOT_SERVICE_SECRET = "persona-phase-test-secret";
     const fetch = globalThis.fetch;
-    connecting = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({
-      token: "participant-token", room: "local-test-room", dispatchId: "local-test-dispatch", videoEgressId: null, videoS3Key: null,
+    connecting = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({
+      token: "participant-token", room: "local-test-room", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash",
     });
     spies.push(connecting,
       spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -41,7 +41,7 @@ describe.skipIf(!localMinutesDb)("reusable persona with a short form (real Postg
         if (parsed.pathname === "/internal/sessions") return new Response(null, { status: 204 });
         throw new Error(`Unexpected network call: ${url}`);
       }),
-      spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined),
+      spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined),
       spyOn(end, "startSessionEnd").mockResolvedValue(undefined),
       spyOn(schedule, "scheduleOrgUsage").mockResolvedValue(undefined),
       spyOn(s3, "deletePrefix").mockResolvedValue(undefined),

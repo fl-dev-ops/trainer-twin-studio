@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { TokenVerifier } from "livekit-server-sdk";
-import { getLiveKitConfig } from "@/lib/livekit";
+import { db } from "@/lib/db";
+import { participantIdentity, voiceTokenHash } from "@/lib/voice";
 
 const WHITEBOARD_CONTENT_TYPE = "image/png";
 const WHITEBOARD_UPLOAD_EXPIRES_SECONDS = 60;
@@ -58,31 +58,30 @@ export function validateWhiteboardObject(input: WhiteboardObject): boolean {
   );
 }
 
-export async function verifyParticipantRequest(
-  request: Request,
-  roomName: string,
-  participantIdentity: string,
-): Promise<boolean> {
+/**
+ * The browser of a live call proves itself with that call's token (lib/voice.ts). Returns the identity the agent knows
+ * the learner by, which the signed result must carry; null when the token isn't this live call's.
+ */
+export async function verifyCallRequest(request: Request, roomName: string): Promise<string | null> {
   const authorization = request.headers.get("authorization");
-  if (!authorization?.startsWith("Bearer ")) return false;
-
-  try {
-    const { apiKey, apiSecret } = getLiveKitConfig();
-    const claims = await new TokenVerifier(apiKey, apiSecret).verify(
-      authorization.slice("Bearer ".length),
-    );
-    return (
-      claims.sub === participantIdentity &&
-      claims.video?.roomJoin === true &&
-      claims.video.room === roomName
-    );
-  } catch {
-    return false;
-  }
+  if (!authorization?.startsWith("Bearer ")) return null;
+  const session = await db.interviewSession.findFirst({
+    where: { id: roomName, status: "active", deletedAt: null },
+    select: { id: true, userId: true, voiceTokenHash: true },
+  });
+  if (!session?.voiceTokenHash) return null;
+  const given = Buffer.from(voiceTokenHash(authorization.slice("Bearer ".length)));
+  const expected = Buffer.from(session.voiceTokenHash);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+  // A public call has no user; lib/public-twin-sessions.ts starts it as visitor-<session>.
+  return participantIdentity(session.userId ?? `visitor-${session.id}`);
 }
 
+/** Shared with the agent, which accepts only results signed with it. */
 export function whiteboardSigningSecret(): string {
-  return process.env.WHITEBOARD_EVALUATION_SIGNING_SECRET?.trim() || getLiveKitConfig().apiSecret;
+  const secret = process.env.WHITEBOARD_EVALUATION_SIGNING_SECRET?.trim();
+  if (!secret) throw new Error("WHITEBOARD_EVALUATION_SIGNING_SECRET is required for whiteboard answers");
+  return secret;
 }
 
 export function buildWhiteboardS3Key(

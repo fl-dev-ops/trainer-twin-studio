@@ -53,7 +53,10 @@ export async function POST(req: Request) {
     void _agentToken;
     // Who answers: the persona this session recorded (a role play picks one of its personas per call).
     const persona = await sessionPersonaView(org.id, session.id).catch(() => null);
-    const activation = { session, persona, participantToken: started.participantToken, room: started.room, conversationToken: started.conversationToken };
+    const activation = {
+      session, persona, conversationToken: started.conversationToken,
+      participantToken: started.participantToken, room: started.room, voiceUrl: started.voiceUrl, iceServers: started.iceServers,
+    };
     // Prewarm the chat brain's opening (spec snapshot, surface command, opening style) while the person connects.
     after(() => warmChatOpening(activation.session.id, org.id).catch(() => {}));
     return NextResponse.json(activation);

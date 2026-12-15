@@ -110,7 +110,7 @@ describe.skipIf(!localMinutesDb)("flow: trainer gives learners credits → learn
     const call = await startSessionNow({ orgId: f.org.id, userId: f.learner.id, userEmail: f.learner.email, shareCode: code, mode: "voice" });
     if (!call.ok) throw new Error(call.error);
     expect(call?.session.secondsLeft).toBe(2400);
-    expect(outside.livekit).toContain("CreateDispatch");
+    expect(outside.voiceAgent.some((request) => request.startsWith("start "))).toBe(true);
     expect(outside.chatSessions).toContain(call!.session.id);
     await db.interviewSession.update({ where: { id: call!.session.id }, data: { startedAt: new Date(Date.now() - 180_000) } });
     expect((await agentWebhook(call!.session.id)).status).toBe(200);

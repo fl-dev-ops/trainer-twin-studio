@@ -1,7 +1,7 @@
 import { fundOrg } from "../setup/meteroid";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as nextServer from "next/server";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import * as end from "@/lib/session-end";
 import * as database from "@/lib/db";
 import { ensureDeployment } from "@/lib/deployments";
@@ -14,8 +14,8 @@ describe.skipIf(!localMinutesDb)("repeat role-play activation (local database)",
   let f: MinutesFixture;
   let assignment: { id: string; shareCode: string };
   let fetchMock: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
-  let connect: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
-  let close: ReturnType<typeof spyOn<typeof livekit, "closeLiveKitSession">>;
+  let connect: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
+  let close: ReturnType<typeof spyOn<typeof voiceCalls, "endVoiceCall">>;
   let after: ReturnType<typeof spyOn<typeof nextServer, "after">>;
   let secret: string | undefined;
   const spies: { mockRestore(): void }[] = [];
@@ -25,8 +25,8 @@ describe.skipIf(!localMinutesDb)("repeat role-play activation (local database)",
     process.env.COPILOT_SERVICE_SECRET = "roleplay-test-secret";
     const networkFetch = globalThis.fetch;
     fetchMock = spyOn(globalThis, "fetch").mockImplementation((url, init) => String(url).includes("meteroid.test") ? networkFetch(url, init) : Promise.resolve(new Response(null, { status: 204 })));
-    connect = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({ room: "test-room", token: "test-token", dispatchId: "test-dispatch", videoEgressId: null, videoS3Key: null });
-    close = spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined);
+    connect = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({ room: "test-room", token: "test-token", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash" });
+    close = spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined);
     after = spyOn(nextServer, "after").mockImplementation(() => {});
     const deployment = await ensureDeployment(f.org.id, f.roleplay.id);
     assignment = await db.rolePlayAssignment.create({ data: {
@@ -129,7 +129,7 @@ describe.skipIf(!localMinutesDb)("repeat role-play activation (local database)",
     expect(await db.minuteLedger.count({ where: { sessionId: first!.id } })).toBe(1);
   });
 
-  test("a resumed LiveKit join failure leaves the original call live and never closes its room", async () => {
+  test("a resumed voice join failure leaves the original call live and never closes its room", async () => {
     const first = await startSessionNow(input());
     if (!first.ok) throw new Error("Expected an open call");
     const before = await db.interviewSession.findUniqueOrThrow({ where: { id: first.session.id } });
@@ -174,13 +174,13 @@ describe.skipIf(!localMinutesDb)("repeat role-play activation (local database)",
     { prior: "never started", status: "abandoned", started: false, expected: "used" },
     { prior: "completed practice", status: "completed", started: true, expected: "used" },
     { prior: "abandoned practice", status: "abandoned", started: true, expected: "used" },
-  ])("LiveKit failure after $prior leaves assignment $expected and charges no failed-call minutes", async ({ prior, status, started, expected }) => {
+  ])("voice agent failure after $prior leaves assignment $expected and charges no failed-call minutes", async ({ prior, status, started, expected }) => {
     if (prior !== "none") await f.session({ assignmentId: assignment.id, status, startedAt: started ? new Date("2026-01-01T00:00:00Z") : null });
     const balance = await learnerBalance(f.org.id, f.learner.email);
     const usedAt = new Date("2026-01-01T00:00:00Z");
     await db.rolePlayAssignment.update({ where: { id: assignment.id }, data: { status: "used", usedAt } });
-    connect.mockRejectedValue(new Error("test LiveKit start failure"));
-    await expect(startSessionNow(input())).rejects.toThrow("test LiveKit start failure");
+    connect.mockRejectedValue(new Error("test voice agent start failure"));
+    await expect(startSessionNow(input())).rejects.toThrow("test voice agent start failure");
     expect(await row()).toMatchObject({ status: expected });
     expect((await row()).usedAt).toEqual(usedAt);
     const failed = await db.interviewSession.findFirstOrThrow({ where: { orgId: f.org.id, assignmentId: assignment.id }, orderBy: { createdAt: "desc" } });

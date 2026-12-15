@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   createWhiteboardUpload,
   validateWhiteboardObject,
-  verifyParticipantRequest,
+  verifyCallRequest,
 } from "@/lib/whiteboard-submission";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 
 const uploadRequestSchema = z.object({
   roomName: z.string(),
-  participantIdentity: z.string(),
+  participantIdentity: z.string().optional(), // ignored: the call token says who it is
   questionId: z.string(),
   revision: z.number().int().nonnegative(),
   imageSha256: z.string(),
@@ -23,10 +23,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid whiteboard upload request" }, { status: 400 });
   }
   const input = parsed.data;
-  if (
-    !validateWhiteboardObject(input) ||
-    !(await verifyParticipantRequest(request, input.roomName, input.participantIdentity))
-  ) {
+  if (!validateWhiteboardObject(input) || !(await verifyCallRequest(request, input.roomName))) {
     return Response.json({ error: "Whiteboard upload is not authorized" }, { status: 403 });
   }
 

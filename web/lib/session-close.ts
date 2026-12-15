@@ -1,18 +1,18 @@
 import { db } from "@/lib/db";
-import { closeLiveKitSession } from "@/lib/livekit";
 import { reportKindOf } from "@/lib/session-after";
 import { transcriptTurns } from "@/lib/twin/stats";
+import { endVoiceCall } from "@/lib/voice";
 
 /** What the end-of-session workflows do with an ended call (lib/session-end.ts; workflows/steps/session-end.ts). */
 
-/** Closes the call's LiveKit room, dispatch and recording. Throws (so a step retries) unless they're already gone. */
+/** Ends the call on its agent server. Throws (so a step retries) unless it is already gone. */
 export async function closeSessionRoom(sessionId: string) {
   const session = await db.interviewSession.findUnique({
     where: { id: sessionId },
-    select: { livekitRoom: true, livekitDispatchId: true, videoEgressId: true },
+    select: { voiceHost: true },
   });
-  if (!session) return;
-  await closeLiveKitSession({ room: session.livekitRoom, dispatchId: session.livekitDispatchId, videoEgressId: session.videoEgressId }, { strict: true });
+  if (!session?.voiceHost) return; // a chat, or a call that never reached the agent
+  await endVoiceCall({ sessionId, voiceHost: session.voiceHost }, { strict: true });
 }
 
 /**

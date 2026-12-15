@@ -12,7 +12,7 @@ import { getAgentConfigForAgent } from "@/lib/specs";
 import { supportingCatalog } from "@/lib/agent-skills";
 import { connectVoice } from "@/lib/session-activation";
 import { closeInterviewSession } from "@/lib/session-lifecycle";
-import { closeLiveKitSession } from "@/lib/livekit";
+import { endVoiceCall } from "@/lib/voice";
 import { publicCallDeadline } from "@/workflows/public-call-deadline";
 import { assertWidgetAccess } from "@/lib/widget-access";
 import { widgetCredentialInvalid } from "@/lib/widget-tokens";
@@ -131,13 +131,13 @@ export async function startPublicTwinSession(input: {
     browserSession.secondsLeft = Math.max(0, session.allowedSeconds! - Math.ceil((Date.now() - session.startedAt!.getTime()) / 1000));
     browserSession.serverTime = Date.now();
     if (!browserSession.secondsLeft) throw publicCallRefusals.unavailable();
-    return { session: browserSession, participantToken: voice.participantToken, room: voice.room };
+    return { session: browserSession, ...voice };
   } catch (error) {
     await db.interviewSession.updateMany({
       where: { id: session.id, status: { in: ["activating", "active"] } },
       data: { status: "failed", endedAt: new Date(), runtimeTokenHash: null },
     });
-    if (connectingVoice) await closeLiveKitSession({ room: session.id }, { strict: true });
+    if (connectingVoice) await endVoiceCall({ sessionId: session.id }, { strict: true });
     throw error;
   }
 }

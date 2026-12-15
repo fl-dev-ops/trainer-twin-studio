@@ -1,7 +1,7 @@
 import { fundOrg, availableOrgSeconds } from "../setup/meteroid";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as nextServer from "next/server";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import { ensureDeployment } from "@/lib/deployments";
 import { MAX_STUDIO_CALL_MINUTES } from "@/lib/minutes-config";
 import { startSessionNow } from "@/lib/session-activation";
@@ -140,12 +140,12 @@ describe.skipIf(!localMinutesDb)("metered sessions (local database)", () => {
   });
 
   test.each(["admin", "team"].flatMap((role) => ["twin", "calibration", "roleplay"].map((kind) => ({ role, kind }))))(
-    "$role $kind call reserves only the studio cap and forwards that deadline to LiveKit",
+    "$role $kind call reserves only the studio cap and forwards that deadline to the voice agent",
     async ({ role, kind }) => {
       await db.member.update({ where: { id: `${f.trainer.id}-member` }, data: { role } });
       await fundOrg({ orgId: f.org.id, minutes: 100 });
       const agent = kind === "roleplay" ? f.roleplay : f.twin;
-      const connect = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({ room: "test-room", token: "participant", dispatchId: "dispatch", videoEgressId: null, videoS3Key: null });
+      const connect = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({ room: "test-room", token: "participant", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash" });
       try {
         const before = Math.floor(Date.now() / 1000);
         const result = await startSessionNow({ orgId: f.org.id, userId: f.trainer.id, agentSlug: agent.slug, mode: "voice", calibrate: kind === "calibration" });
@@ -233,12 +233,12 @@ describe.skipIf(!localMinutesDb)("metered sessions (local database)", () => {
     expect((await learnerBalance(f.org.id, f.learner.email)).balanceSeconds).toBe(600);
   });
 
-  test.each(["ROLEPLAY", "TWIN"])("runtime activation forwards the %s learner deadline and agent kind to LiveKit", async (kind) => {
+  test.each(["ROLEPLAY", "TWIN"])("runtime activation forwards the %s learner deadline and agent kind to the voice agent", async (kind) => {
     await fund();
     const agent = kind === "TWIN" ? f.twin : f.roleplay;
     if (kind === "TWIN") await db.twinAssignment.create({ data: { orgId: f.org.id, agentId: agent.id, userId: f.learner.id, minutesLimit: 30, shareCode: `${f.org.id}-twin` } });
     const after = spyOn(nextServer, "after").mockImplementation(() => {});
-    const connect = spyOn(livekit, "activateLiveKitSession").mockResolvedValue({ room: "test-room", token: "participant", dispatchId: "dispatch", videoEgressId: null, videoS3Key: null });
+    const connect = spyOn(voiceCalls, "startVoiceCall").mockResolvedValue({ room: "test-room", token: "participant", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash" });
     try {
       const before = Math.floor(Date.now() / 1000);
       await startSessionNow({ orgId: f.org.id, userId: f.learner.id, userEmail: f.learner.email, shareCode: `${f.org.id}-${kind === "TWIN" ? "twin" : "roleplay"}`, mode: "voice" });

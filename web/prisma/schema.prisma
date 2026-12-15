@@ -488,6 +488,9 @@ model InterviewSession {
   livekitDispatchId String?
   audioEgressId     String?
   videoEgressId     String?
+  // Pipecat calls (lib/voice.ts): the agent server that has the call, and the hash of the browser's call token.
+  voiceHost         String?
+  voiceTokenHash    String?
 
   deployment       Deployment?         @relation(fields: [deploymentId], references: [id], onDelete: SetNull)
   assignment       RolePlayAssignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)

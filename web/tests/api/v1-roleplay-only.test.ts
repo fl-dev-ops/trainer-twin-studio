@@ -40,7 +40,7 @@ const starts: Record<string, unknown>[] = [];
 mock.module("@/lib/run-session-start", () => ({
   runSessionStart: async (input: Record<string, unknown>) => (starts.push(input), {
     ok: true, session: { id: "s-new", agentSlug: "acme-rp", status: "active", secondsLeft: 1800, agentToken: "secret" },
-    participantToken: "lk-token", room: "s-new",
+    participantToken: "call-token", room: "s-new", voiceUrl: "https://agent.test/calls/s-new/offer", iceServers: [],
   }),
 }));
 mock.module("@/lib/persona-media", () => ({ sessionPersonaView: async () => null }));
@@ -100,7 +100,7 @@ test("POST /sessions starts a role play as the key's trainer and never returns t
   expect(response.status).toBe(201);
   expect(starts).toEqual([expect.objectContaining({ orgId: "org1", userId: "t1", agentSlug: "acme-rp", userName: "Visitor", mode: "voice" })]);
   const body = await response.json();
-  expect(body).toMatchObject({ roomName: "s-new", participantToken: "lk-token", participantName: "Visitor", session: { id: "s-new" } });
+  expect(body).toMatchObject({ roomName: "s-new", voiceUrl: "https://agent.test/calls/s-new/offer", participantToken: "call-token", participantName: "Visitor", session: { id: "s-new" } });
   expect(JSON.stringify(body)).not.toContain("secret");
 });
 

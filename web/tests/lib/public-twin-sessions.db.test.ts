@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import * as workflow from "workflow/api";
-import * as livekit from "@/lib/livekit";
+import * as voiceCalls from "@/lib/voice";
 import { startPublicTwinSession, endPublicTwinSession } from "@/lib/public-twin-sessions";
 import { authorizeBrowserSession, authorizeRuntimeSession, browserToken, runtimeToken, tokenHash, finalizeInterviewSession } from "@/lib/interview-sessions";
 import { expirePublicCall } from "@/workflows/steps/public-call-deadline";
@@ -15,7 +15,7 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
   let oldSecret: string | undefined;
   const spies: { mockRestore(): void }[] = [];
   let scheduling: ReturnType<typeof spyOn<typeof workflow, "start">>;
-  let transport: ReturnType<typeof spyOn<typeof livekit, "activateLiveKitSession">>;
+  let transport: ReturnType<typeof spyOn<typeof voiceCalls, "startVoiceCall">>;
   let network: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
   let initializeFails = false;
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -27,8 +27,8 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
     initializeFails = false;
     process.env.COPILOT_SERVICE_SECRET = "public-twin-test-secret";
     scheduling = spyOn(workflow, "start").mockResolvedValue(undefined as never);
-    transport = spyOn(livekit, "activateLiveKitSession").mockImplementation(async (input) => ({
-      room: input.sessionId, token: "participant-token", dispatchId: "dispatch", videoEgressId: null, videoS3Key: null,
+    transport = spyOn(voiceCalls, "startVoiceCall").mockImplementation(async (input) => ({
+      room: input.sessionId, token: "participant-token", offerUrl: "http://agent.test/offer", iceServers: [], voiceHost: "http://agent.test", voiceTokenHash: "hash",
     }));
     const realFetch = globalThis.fetch;
     network = spyOn(globalThis, "fetch").mockImplementation((url, init) => {
@@ -36,7 +36,7 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
       if (new URL(String(url)).pathname === "/internal/sessions") return Promise.resolve(new Response(null, { status: initializeFails ? 503 : 204 }));
       throw new Error(`Unexpected network request: ${String(url)}`);
     });
-    spies.push(scheduling, transport, network, spyOn(livekit, "closeLiveKitSession").mockResolvedValue(undefined));
+    spies.push(scheduling, transport, network, spyOn(voiceCalls, "endVoiceCall").mockResolvedValue(undefined));
   });
   afterEach(async () => {
     for (const spy of spies.splice(0).reverse()) spy.mockRestore();
@@ -79,7 +79,7 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
     expect(await availableOrgSeconds(f.org.id)).toBe(180);
     expect(await Promise.all([userCount(), db.member.count({ where: { organizationId: f.org.id } }), db.twinAssignment.count({ where: { orgId: f.org.id } }), db.minuteLedger.count({ where: { orgId: f.org.id } })])).toEqual(before);
     expect(scheduling.mock.calls[0][1]).toEqual([row.id, new Date(row.startedAt!.getTime() + 300_000).toISOString()]);
-    expect(transport.mock.calls[0][0]).toMatchObject({ anonymous: true, userName: "Public Visitor", runtimeToken: runtimeToken(row.id), endsAt: Math.floor(row.startedAt!.getTime() / 1000) + 300 });
+    expect(transport.mock.calls[0][0]).toMatchObject({ anonymous: true, userId: `visitor-${row.id}`, runtimeToken: runtimeToken(row.id), endsAt: Math.floor(row.startedAt!.getTime() / 1000) + 300 });
   });
   test.each(["off", "archived", "other-org", "roleplay", "invalid-name"])("refuses %s without session or runtime", async (state) => {
     await fundOrg({ orgId: f.org.id, minutes: 10 });
@@ -145,11 +145,11 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected").map((r) => r.reason.code)).toEqual(Array(3).fill("public_call_limit"));
   });
-  test.each(["workflow", "initialize", "livekit"])("%s failure releases reservation and invalidates runtime credentials", async (failure) => {
+  test.each(["workflow", "initialize", "voice agent"])("%s failure releases reservation and invalidates runtime credentials", async (failure) => {
     await fundOrg({ orgId: f.org.id, minutes: 5 });
     if (failure === "workflow") scheduling.mockRejectedValueOnce(new Error("workflow unavailable"));
     if (failure === "initialize") initializeFails = true;
-    if (failure === "livekit") transport.mockRejectedValueOnce(new Error("livekit unavailable"));
+    if (failure === "voice agent") transport.mockRejectedValueOnce(new Error("voice agent unavailable"));
     await expect(startPublicTwinSession(input())).rejects.toThrow();
     const row = await db.interviewSession.findFirstOrThrow({ where: { orgId: f.org.id } });
     expect(row).toMatchObject({ status: "failed", runtimeTokenHash: null, endedAt: expect.any(Date) });

@@ -1,15 +1,15 @@
 import { BEFORE_UPLOAD_REFUSED } from "@/lib/context-upload";
 import { db, withLock } from "@/lib/db";
 import { activateSession, publicSessionExpired, resolveVoiceForSession } from "@/lib/interview-sessions";
-import { activateLiveKitSession, closeLiveKitSession } from "@/lib/livekit";
+import { endVoiceCall, startVoiceCall, type VoiceIceServer } from "@/lib/voice";
 import { AppError, refusals } from "@/lib/errors";
 import { MinutesError } from "@/lib/minutes";
 import type { DeliveryMode } from "@/lib/deployments";
 
 /**
  * Starting a call (POST /api/sessions), in two parts the start-session workflow runs as steps
- * (workflows/start-session.ts): openSession (access, minutes, the session row) and, for voice, connectVoice (LiveKit
- * room, agent dispatch, recording). A refusal the person should see comes back as `{ ok: false }`, not thrown.
+ * (workflows/start-session.ts): openSession (access, minutes, the session row) and, for voice, connectVoice (the call
+ * reserved on the agent server, lib/voice.ts). A refusal the person should see comes back as `{ ok: false }`, not thrown.
  */
 
 export type StartSessionInput = {
@@ -37,7 +37,10 @@ export type OpenedSession = NonNullable<Awaited<ReturnType<typeof activateSessio
 export type Refusal = { ok: false; status: number; error: string; code?: string };
 export type SessionStart =
   | Refusal
-  | { ok: true; session: OpenedSession; conversationToken?: string; participantToken?: string; room?: string };
+  | ({ ok: true; session: OpenedSession; conversationToken?: string } & Partial<VoiceLaunch>);
+
+/** What the browser needs to join the call: its token, the call's id, where to connect, and the ICE servers. */
+export type VoiceLaunch = { participantToken: string; room: string; voiceUrl: string; iceServers: VoiceIceServer[] };
 
 /** A refusal the person should see (access, minutes, documents), with its HTTP status; anything else: null. */
 export function startRefusal(error: unknown): Refusal | null {
@@ -71,8 +74,8 @@ export async function startSessionNow(input: StartSessionInput): Promise<Session
   return { ...opened, ...(await connectVoice(input, opened.session)) };
 }
 
-/** Step 2 (voice): the session's LiveKit room, the agent's dispatch and the recording. Failed: the session is closed. */
-export async function connectVoice(input: StartSessionInput, session: OpenedSession): Promise<{ participantToken: string; room: string }> {
+/** Step 2 (voice): the call, reserved on the agent server (which also records it). Failed: the session is closed. */
+export async function connectVoice(input: StartSessionInput, session: OpenedSession): Promise<VoiceLaunch> {
   requireVoiceMode(input.mode);
   const row = await db.interviewSession.findFirst({
     where: { id: session.id, ...sessionOwner(input) },
@@ -83,10 +86,7 @@ export async function connectVoice(input: StartSessionInput, session: OpenedSess
       resolvedVoiceId: true,
       compiledSnapshot: true,
       agent: { select: { data: true, kind: true, persona: { select: { voiceId: true } } } },
-      livekitRoom: true,
-      livekitDispatchId: true,
-      audioEgressId: true,
-      videoEgressId: true,
+      voiceHost: true,
       startedAt: true,
       allowedSeconds: true,
       anonymousId: true,
@@ -130,10 +130,9 @@ export async function connectVoice(input: StartSessionInput, session: OpenedSess
       }
       return resolved;
     });
-    const livekit = await activateLiveKitSession({
+    const call = await startVoiceCall({
       sessionId: session.id,
       userId: input.userId,
-      userName: input.userName,
       runtimeToken: session.agentToken,
       orgId: input.orgId,
       agentSlug: row.agentSlug,
@@ -164,29 +163,14 @@ export async function connectVoice(input: StartSessionInput, session: OpenedSess
     }
     await db.interviewSession.update({
       where: { id: session.id },
-      data: {
-        livekitRoom: livekit.room,
-        livekitDispatchId: livekit.dispatchId,
-        videoEgressId: livekit.videoEgressId,
-        ...(livekit.videoS3Key
-          ? {
-              evidence: {
-                videoS3Key: livekit.videoS3Key,
-              },
-            }
-          : {}),
-      },
+      data: { voiceHost: call.voiceHost, voiceTokenHash: call.voiceTokenHash },
     });
-    return { participantToken: livekit.token, room: livekit.room };
+    return { participantToken: call.token, room: call.room, voiceUrl: call.offerUrl, iceServers: call.iceServers };
   } catch (error) {
     if (error instanceof AppError && error.code === "session_mode_mismatch") throw error;
     // Joining a live call (a resume) failing never fails that call (specs/practice.md rule 18).
     if ("resumed" in session && session.resumed) throw error;
-    await closeLiveKitSession({
-      room: row.livekitRoom ?? session.id,
-      dispatchId: row.livekitDispatchId,
-      videoEgressId: row.videoEgressId,
-    }).catch(() => {});
+    await endVoiceCall({ sessionId: session.id, voiceHost: row.voiceHost }).catch(() => {});
     await db.interviewSession.updateMany({
       where: { id: session.id, status: { in: ["activating", "active"] } },
       data: { status: "failed", endedAt: new Date(), runtimeTokenHash: null },

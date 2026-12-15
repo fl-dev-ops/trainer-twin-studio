@@ -77,13 +77,13 @@ const startSchema = z.object({
   scenario: z.string().trim().min(1),
   /** A learner with an open assignment for this role play; omitted: the call runs as the key's trainer (org pays). */
   userId: z.string().trim().min(1).optional(),
-  /** The name the call shows for the person talking (LiveKit participant name). */
+  /** The name of the person talking, given back as participantName. */
   name: z.string().trim().min(1).max(80).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).optional(),
 }).strict();
 
 /**
- * Start a role-play voice call and get its LiveKit details (not in docs/: used by the demo site for now). Runs the
+ * Start a role-play voice call and get what a browser needs to join it (not in docs/: used by the demo site for now). Runs the
  * same start as the studio (lib/run-session-start.ts): with `userId`, as that learner through their open assignment
  * (their credits); without, as the trainer who created the key (a studio preview, the org's balance, 30 minutes max).
  * Like every call, one live call per person: a new start ends that person's previous call.
@@ -126,12 +126,14 @@ async function handlePOST(request: Request) {
   if (!started.ok) {
     return Response.json({ error: started.error, code: started.code ?? "start_refused" }, { status: started.status });
   }
-  if (!started.participantToken || !started.room) throw new Error("Voice session started without LiveKit details");
+  if (!started.participantToken || !started.room || !started.voiceUrl) throw new Error("Voice session started without call details");
   const { id, agentSlug, status, secondsLeft } = started.session;
   const persona = await sessionPersonaView(api.org.id, id).catch(() => null);
   return Response.json({
     session: { id, agentSlug, status, secondsLeft, persona },
-    serverUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL ?? process.env.LIVEKIT_URL,
+    // POST the SDP offer to voiceUrl with "Authorization: Bearer <participantToken>" (Pipecat SmallWebRTC).
+    voiceUrl: started.voiceUrl,
+    iceServers: started.iceServers,
     roomName: started.room,
     participantName: name ?? person.name,
     participantToken: started.participantToken,

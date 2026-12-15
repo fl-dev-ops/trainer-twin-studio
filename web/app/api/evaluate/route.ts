@@ -6,7 +6,7 @@ import { aiSdkItems, meterUsageLater } from "@/lib/usage";
 import {
   readWhiteboardUpload,
   validateWhiteboardObject,
-  verifyParticipantRequest,
+  verifyCallRequest,
   whiteboardSigningSecret,
 } from "@/lib/whiteboard-submission";
 
@@ -35,7 +35,7 @@ const evaluationSchema = z.object({
 const evaluationRequestSchema = z.object({
   question: z.string().trim().min(1),
   roomName: z.string(),
-  participantIdentity: z.string(),
+  participantIdentity: z.string().optional(), // ignored: the call token says who it is
   questionId: z.string(),
   revision: z.number().int().nonnegative(),
   imageSha256: z.string(),
@@ -60,10 +60,8 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid whiteboard evaluation request" }, { status: 400 });
   }
   const input = parsed.data;
-  if (
-    !validateWhiteboardObject(input) ||
-    !(await verifyParticipantRequest(request, input.roomName, input.participantIdentity))
-  ) {
+  const participantIdentity = validateWhiteboardObject(input) ? await verifyCallRequest(request, input.roomName) : null;
+  if (!participantIdentity) {
     return Response.json({ error: "Whiteboard evaluation is not authorized" }, { status: 403 });
   }
 
@@ -101,7 +99,7 @@ export async function POST(request: Request) {
     const payload = JSON.stringify({
       version: 1,
       roomName: input.roomName,
-      participantIdentity: input.participantIdentity,
+      participantIdentity,
       questionId: input.questionId,
       revision: input.revision,
       imageSha256: input.imageSha256,
@@ -124,7 +122,7 @@ export async function POST(request: Request) {
     const payload = JSON.stringify({
       version: 1,
       roomName: input.roomName,
-      participantIdentity: input.participantIdentity,
+      participantIdentity,
       questionId: input.questionId,
       revision: input.revision,
       imageSha256: input.imageSha256,

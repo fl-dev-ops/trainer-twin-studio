@@ -26,7 +26,6 @@ export async function GET(request: Request, context: { params: Promise<{ agentId
       agentId, parentOrigin, mode, name: agent.name, trainerName: agent.persona.name,
       photoUrl: trainer.photoUrl, welcome: settings.welcome, accentColor: settings.accentColor,
       maxSeconds: publicSettingsOf(agent.deployment).maxSeconds,
-      livekitUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || process.env.LIVEKIT_URL || "",
     };
     const csp = [
       `frame-ancestors ${settings.allowedOrigins.join(" ")}`,
