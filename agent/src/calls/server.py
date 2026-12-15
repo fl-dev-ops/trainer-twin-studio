@@ -5,6 +5,9 @@
     POST  /calls/{id}/end     web -> agent, service secret
     GET   /health
 
+Browsers reach the offer routes from the web's pages, another origin: those answer CORS for CALL_ORIGINS (comma
+separated; default the WEB_URL's origin).
+
 Each call runs in its own process (calls.processes). When it ends, for any reason, the web gets its report.
 """
 
@@ -16,8 +19,10 @@ import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
 from calls import recording
@@ -148,6 +153,15 @@ class Calls:
         task.add_done_callback(done)
 
 
+def call_origins() -> list[str]:
+    """The web pages that may connect a browser to a call."""
+    given = [origin.strip().rstrip("/") for origin in os.getenv("CALL_ORIGINS", "").split(",") if origin.strip()]
+    if given:
+        return given
+    web = urlsplit(os.getenv("WEB_URL", "").strip())
+    return [f"{web.scheme}://{web.netloc}"] if web.scheme and web.netloc else []
+
+
 def create_app(*, on_finished: Finished = report) -> FastAPI:
     calls = Calls(limit=int(os.getenv("MAX_CALLS", "4")), on_finished=on_finished)
 
@@ -159,6 +173,11 @@ def create_app(*, on_finished: Finished = report) -> FastAPI:
         await calls.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    # Only the call routes a browser uses; no cookies, so a page can't act with another site's login.
+    app.add_middleware(
+        CORSMiddleware, allow_origins=call_origins(), allow_methods=["POST", "PATCH"],
+        allow_headers=["Authorization", "Content-Type"], max_age=600,
+    )
     app.state.calls = calls
 
     def from_web(authorization: str | None) -> None:

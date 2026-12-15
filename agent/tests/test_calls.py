@@ -156,6 +156,21 @@ def test_a_browser_needs_its_own_calls_token(server):
     assert server.post("/calls/s1/offer", json={"type": "offer"}, headers={"Authorization": f"Bearer {token}"}).status_code == 400
 
 
+def test_only_the_web_pages_may_connect_a_browser_from_another_origin(monkeypatch):
+    monkeypatch.setenv("WEB_URL", "https://app.example.com/")
+    monkeypatch.setenv("COPILOT_SERVICE_SECRET", "service")
+    client = TestClient(create_app())  # not started: no call processes
+    asked = {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type"}
+    allowed = client.options("/calls/s1/offer", headers={"Origin": "https://app.example.com", **asked})
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example.com"
+    assert "access-control-allow-credentials" not in allowed.headers
+    refused = client.options("/calls/s1/offer", headers={"Origin": "https://evil.example", **asked})
+    assert "access-control-allow-origin" not in refused.headers
+    monkeypatch.setenv("CALL_ORIGINS", "https://a.example, https://b.example/")
+    assert TestClient(create_app()).options("/calls/s1/offer", headers={"Origin": "https://b.example", **asked}).status_code == 200
+
+
 def test_a_call_whose_process_dies_is_still_reported(server):
     server.post("/calls", json=SETTINGS, headers=WEB)
     server.app.state.calls.places["s1"].process.kill()
