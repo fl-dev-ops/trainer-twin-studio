@@ -210,8 +210,16 @@ export const patchCustomer = (customerId: string, patch: Record<string, unknown>
   meteroid("PATCH", `/customers/${encodeURIComponent(customerId)}`, patch);
 
 export async function getSubscription(subscriptionId: string) {
-  const sub = await meteroid<{ id: string; status: string; plan_name: string; customer_id: string }>("GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
-  return { id: sub.id, status: sub.status, planName: sub.plan_name, customerId: sub.customer_id };
+  const sub = await meteroid<{ id: string; status: string; plan_name: string; customer_id: string; currency?: string; period?: string; current_period_end?: string | null }>(
+    "GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+  return {
+    id: sub.id, status: sub.status, planName: sub.plan_name, customerId: sub.customer_id,
+    currency: sub.currency ?? null,
+    /** MONTHLY | QUARTERLY | SEMIANNUAL | ANNUAL */
+    period: sub.period ?? null,
+    /** The day its current period ends: the next renewal day (a date, UTC). */
+    renewsOn: sub.current_period_end ?? null,
+  };
 }
 
 export const cancelSubscription = (subscriptionId: string, reason: string) =>

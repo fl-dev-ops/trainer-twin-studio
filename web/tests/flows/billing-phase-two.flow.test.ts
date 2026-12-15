@@ -163,21 +163,24 @@ describe.skipIf(!localMinutesDb)("billing phase 2 lifecycle (real DB, fake Meter
     expect((await billing()).billingDetails).toBeNull();
     await saveBillingDetails(f.org.id, details);
     expect(await billing()).toMatchObject({ billingDetails: details });
-    expect(requests[0]).toMatchObject({ method: "PATCH", body: { name: "Billing Ltd", billing_address: { line2: "Tamil Nadu (33)" } } });
+    // Rules 36–37: an Indian org on Trial bills in INR, and Meteroid's customer is told so.
+    expect(requests[0]).toMatchObject({ method: "PATCH", body: { name: "Billing Ltd", currency: "INR", billing_address: { line2: "Tamil Nadu (33)" } } });
+    expect((await billing()).currency).toBe("INR");
     outside.use(http.patch("https://meteroid.test/api/v1/customers/:id", () => new HttpResponse(null, { status: 503 })));
     await expect(saveBillingDetails(f.org.id, { ...details, legalName: "Changed" })).rejects.toMatchObject({ status: 502, message: expect.stringContaining("try again") });
     expect((await billing()).billingDetails).toEqual(details);
   });
-  test.each(["webhook", "daily"] as const)("rules 10, 13, 21, 24–25: staff subscription adopted via %s; retries send one workflow/email", async (via) => {
+  test.each(["webhook", "daily"] as const)("rules 10, 13, 21, 24–25, 37: staff subscription adopted via %s; retries send one workflow/email", async (via) => {
     await saveBillingDetails(f.org.id, details);
-    add(upgrade());
+    // An Indian org bills in INR (rule 36): staff make its plan in INR.
+    add(upgrade(), { currency: "INR", total: 2500000, subtotal: 2118644, tax_amount: 381356 });
     for (let retry = 0; retry < 2; retry++) {
       if (via === "webhook") expect((await webhook("invoice.finalized", { invoice_id: upgrade() })).status).toBe(200);
       else expect(await syncOrgInvoices(f.org.id)).toEqual({ invoices: 1, repaired: 0 });
     }
     expect(requests.filter((r) => r.path === "/subscriptions")).toEqual([]);
     expect(await billing()).toMatchObject({ plan: "trial", paidSubscriptionId: subscription(), pausedAt: null });
-    expect(await row(upgrade())).toMatchObject({ kind: "upgrade", status: "unpaid", currency: "USD", issuedRunAt: expect.any(Date), issuedEmailAt: expect.any(Date) });
+    expect(await row(upgrade())).toMatchObject({ kind: "upgrade", status: "unpaid", currency: "INR", totalCents: 2500000, issuedRunAt: expect.any(Date), issuedEmailAt: expect.any(Date) });
     expect(starts).toEqual([{ name: "invoiceIssued", id: upgrade() }]);
     const email = sent.get(`billing-issued-${upgrade()}`)!;
     expect(email).toMatchObject({ from: "TrainerTwin Billing <billing@trainertwin.com>", reply_to: "support@trainertwin.com", to: details.emails });
@@ -185,6 +188,13 @@ describe.skipIf(!localMinutesDb)("billing phase 2 lifecycle (real DB, fake Meter
     expect(email.text).toContain(`To pay invoice INV-${upgrade()}, reply to this email and we'll send you a payment link.`);
     expect(email.text).not.toMatch(/bank|SWIFT|IFSC|How to pay|Pay online:|Pay .* now/i);
     expect(await db.minuteLedger.count({ where: { orgId: f.org.id } })).toBe(0);
+  });
+  test("rule 37: a staff subscription in another currency than the org's is not adopted", async () => {
+    await saveBillingDetails(f.org.id, details); // India: INR
+    add(upgrade()); // USD
+    await syncInvoice(upgrade());
+    expect(await billing()).toMatchObject({ plan: "trial", paidSubscriptionId: null, currency: "INR" });
+    expect((await row(upgrade())).kind).toBe("other");
   });
   test("rules 11, 21, 22: upgrade paid activates Paid, sends receipt and invoice exactly once", async () => {
     await plan("trial"); add(upgrade()); await syncInvoice(upgrade()); paid(upgrade());

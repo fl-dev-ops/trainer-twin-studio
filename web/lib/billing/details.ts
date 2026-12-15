@@ -116,10 +116,11 @@ export function addressLine2(details: Pick<BillingDetails, "country" | "state" |
   return [details.line2, state].filter(Boolean).join(", ") || null;
 }
 
-/** The Meteroid customer fields billing details set (PATCH /customers/{id}). */
-export function meteroidCustomerPatch(details: BillingDetails) {
+/** The Meteroid customer fields billing details set (PATCH /customers/{id}); `currency` when it's set or changes (rule 37). */
+export function meteroidCustomerPatch(details: BillingDetails, currency?: string) {
   const tax = taxFor(details);
   return {
+    ...(currency ? { currency } : {}),
     name: details.legalName,
     billing_address: {
       line1: details.line1,

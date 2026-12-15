@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { BillingError, billingOverview, buyPacks, saveBillingDetails } from "@/lib/billing/billing";
 import { reconcilePaymentLink } from "@/lib/billing/razorpay";
+import { cardChanged, cardChangeFor, syncAutoRenew, turnOffAutoRenew, turnOnAutoRenew } from "@/lib/billing/autorenew";
 import { db } from "@/lib/db";
 import { MAX_PACKS } from "@/lib/billing/pricing";
 import { studioProcedure, t } from "@/lib/trpc";
@@ -51,6 +52,30 @@ export const billingRouter = t.router({
         }
       });
     }),
+
+  /** Rule 39: Razorpay's page where the card is saved (the same page until it's done). */
+  autoRenewOn: studioProcedure.mutation(({ ctx }) => billingCall(() => turnOnAutoRenew(ctx.user.orgId, ctx.user.id))),
+
+  /** Rule 40: stops charging the card; renewals go back to Pay now. */
+  autoRenewOff: studioProcedure.mutation(({ ctx }) => billingCall(() => turnOffAutoRenew(ctx.user.orgId))),
+
+  /** Back from Razorpay's page, or polling while it's open: Razorpay's answer now, without waiting for its webhook. */
+  autoRenewRefresh: studioProcedure.mutation(async ({ ctx }) => {
+    try {
+      await syncAutoRenew(ctx.user.orgId, new Date(), { light: true });
+    } catch (error) {
+      console.error(`[billing] auto-renew refresh ${ctx.user.orgId}:`, error instanceof Error ? error.message : error);
+    }
+    return { ok: true }; // the webhook and the daily check still bring it
+  }),
+
+  /** Rule 47: what Razorpay's checkout needs to change the card. */
+  autoRenewCardChange: studioProcedure.mutation(({ ctx }) => billingCall(() => cardChangeFor(ctx.user.orgId))),
+
+  /** Rule 47: the card just saved in checkout (Razorpay's payment id from its handler). */
+  autoRenewCardChanged: studioProcedure
+    .input(z.object({ paymentId: z.string().regex(/^pay_[A-Za-z0-9]+$/) }))
+    .mutation(({ ctx, input }) => billingCall(() => cardChanged(ctx.user.orgId, input.paymentId))),
 
   buyPacks: studioProcedure
     .input(z.object({ packs: z.number().int().min(1).max(MAX_PACKS), requestId: z.string().uuid() }))

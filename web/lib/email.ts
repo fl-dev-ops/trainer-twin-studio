@@ -12,7 +12,9 @@ import { upgradeCancelledEmail } from "@/emails/upgrade-cancelled";
 import { invoicePaidEmail } from "@/emails/invoice-paid";
 import { issueReportEmail } from "@/emails/issue-report";
 import { supportRequestEmail } from "@/emails/support-request";
+import { refundNeededEmail, type RefundNeededEmailArgs } from "@/emails/refund-needed";
 import type { IssueReportEmailArgs } from "@/emails/report-shared";
+import { autoRenewEmail, type AutoRenewEmailArgs } from "@/emails/auto-renew";
 
 export { personEmail, orgCreditsEmail, roleplayReportEmail };
 export type { PersonEmailArgs, OrgCreditsEmailArgs, BillingEmailArgs, RoleplayReportEmailArgs };
@@ -130,6 +132,22 @@ export function billingEmail(args: BillingEmailArgs) {
 
 export function sendBillingEmail(input: { to: string[]; args: BillingEmailArgs; attachments?: { filename: string; content: Buffer }[]; idempotencyKey: string }) {
   return sendEmail({ to: input.to, from: BILLING_FROM_EMAIL, ...billingEmail(input.args), attachments: input.attachments, idempotencyKey: input.idempotencyKey });
+}
+
+export type { AutoRenewEmailArgs };
+export { autoRenewEmail };
+
+/** Who hears about billing problems staff must fix by hand (as "Report an issue", lib/issue-alerts.ts). */
+export const BILLING_STAFF_TO = "devops@foreverlearning.in";
+
+/** Staff: an auto-renew charge that paid nothing, to refund (rule 43). Once per charge. */
+export function sendRefundNeededEmail(args: RefundNeededEmailArgs) {
+  return sendEmail({ to: BILLING_STAFF_TO, from: BILLING_FROM_EMAIL, ...refundNeededEmail(args), idempotencyKey: `billing-refund-needed-${args.paymentId}` });
+}
+
+/** An auto-renew email (lib/billing/autorenew.ts), from billing, once per key. */
+export function sendAutoRenewEmail(input: { to: string[]; args: AutoRenewEmailArgs; idempotencyKey: string }) {
+  return sendEmail({ to: input.to, from: BILLING_FROM_EMAIL, ...autoRenewEmail(input.args), idempotencyKey: input.idempotencyKey });
 }
 
 /** Issue and support alerts share delivery, including CC and the reporter's reply-to address. */

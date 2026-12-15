@@ -553,6 +553,7 @@ model User {
   twinAssignments    TwinAssignment[]
   copilotSessions    CopilotSession[]
   playbookRules      PlaybookRule[]
+  billingAutoRenews  BillingAutoRenew[] @relation("BillingAutoRenewStartedBy")
 
   @@unique([email])
   @@map("user")
@@ -1372,9 +1373,73 @@ model OrgBilling {
   pausedAt           DateTime?
   /// Legal name, address, tax number and billing emails (lib/billing/details.ts), as also saved in Meteroid.
   billingDetails     Json?
+  /// specs/billing.md rules 36–37: what the org is billed in (its plan, invoices, packs, auto-renew), from its country.
+  currency           String    @default("USD")
 
-  organization Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  organization Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
   invoices     BillingInvoice[]
+  autoRenews   BillingAutoRenew[]
+}
+
+/// Rules 38–49: an org's auto-renew, a Razorpay subscription charging its saved card on each renewal day. At most one
+/// not `ended` per org (partial unique index in SQL). Status follows Razorpay's: created (checkout not done),
+/// authenticated (card saved, first charge to come), active, pending (a charge failed, Razorpay retrying), halted
+/// (retries used up), paused, ended.
+model BillingAutoRenew {
+  id                     String    @id @default(cuid())
+  orgId                  String
+  razorpaySubscriptionId String    @unique
+  razorpayPlanId         String
+  /// The org's Meteroid Paid subscription this one follows.
+  meteroidSubscriptionId String
+  /// Each charge, tax included, in the currency's smallest unit.
+  amount                 Int
+  currency               String
+  status                 String    @default("created")
+  /// Razorpay's page where the card is saved (while `created`).
+  checkoutUrl            String?
+  cardNetwork            String?
+  cardLast4              String?
+  firstChargeAt          DateTime
+  nextChargeAt           DateTime?
+  startedByUserId        String?
+  endedAt                DateTime?
+  /// turned_off | not_started | plan_ended | stopped | completed (CHECK)
+  endReason              String?
+  onEmailAt              DateTime?
+  /// The "couldn't charge your card" email of the current failure; cleared when a charge succeeds.
+  failedEmailAt          DateTime?
+  endedEmailAt           DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  billing   OrgBilling          @relation(fields: [orgId], references: [orgId], onDelete: Cascade)
+  startedBy User?               @relation("BillingAutoRenewStartedBy", fields: [startedByUserId], references: [id], onDelete: SetNull)
+  charges   BillingAutoCharge[]
+
+  @@index([orgId, createdAt])
+}
+
+/// Rules 41–43: one payment an auto-renew subscription took (id = Razorpay payment id) and the renewal invoice it
+/// settled: unapplied (no invoice yet), applied, mismatch (no invoice with its amount and currency: refund by hand),
+/// duplicate (the invoice was already paid: refund by hand).
+model BillingAutoCharge {
+  id                String    @id
+  autoRenewId       String
+  orgId             String
+  amount            Int
+  currency          String
+  status            String
+  invoiceId         String?   @unique
+  razorpayInvoiceId String?
+  chargedAt         DateTime
+  appliedAt         DateTime?
+  createdAt         DateTime  @default(now())
+
+  autoRenew BillingAutoRenew @relation(fields: [autoRenewId], references: [id], onDelete: Cascade)
+  invoice   BillingInvoice?  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, status])
 }
 
 /// The app's copy of a Meteroid invoice above $0 (specs/billing.md): what Settings › Billing lists, what the billing
@@ -1422,6 +1487,7 @@ model BillingInvoice {
 
   billing  OrgBilling       @relation(fields: [orgId], references: [orgId], onDelete: Cascade)
   payments BillingPayment[]
+  autoCharge BillingAutoCharge?
 
   @@index([orgId, issuedAt])
   @@index([status, dueDate])
@@ -1434,7 +1500,9 @@ model BillingPayment {
   id            String    @id
   invoiceId     String
   orgId         String
-  paymentLinkId String
+  /// The invoice's payment link, or (auto-renew) the Razorpay subscription that charged it: exactly one (CHECK).
+  paymentLinkId          String?
+  razorpaySubscriptionId String?
   status        String // applied | duplicate (CHECK)
   amount        Int
   currency      String

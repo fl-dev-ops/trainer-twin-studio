@@ -242,7 +242,7 @@ describe.skipIf(!localMinutesDb)("billing phase 2 constraints and studio API (lo
     const checksHold = async () => {
       // Other parallel tests deliberately break invariants; run the exact checks against this org's snapshot.
       const results = await db.$transaction(async (tx) => {
-        for (const table of ["OrgBilling", "BillingInvoice", "BillingPayment"]) {
+        for (const table of ["OrgBilling", "BillingInvoice", "BillingPayment", "BillingAutoRenew", "BillingAutoCharge"]) {
           await tx.$executeRawUnsafe(`CREATE TEMP TABLE "${table}" ON COMMIT DROP AS SELECT * FROM public."${table}" WHERE "orgId" = $1`, f.org.id);
         }
         const results = [];
@@ -252,7 +252,7 @@ describe.skipIf(!localMinutesDb)("billing phase 2 constraints and studio API (lo
         }
         return results;
       });
-      expect(results).toHaveLength(8);
+      expect(results).toHaveLength(BILLING_CHECKS.length);
       expect(results.filter((result) => result.broken !== 0)).toEqual([]);
     };
     const sub = `paid-${f.org.id}`, issuedEmailAt = new Date("2026-01-01"), paidEmailAt = new Date("2026-01-02");

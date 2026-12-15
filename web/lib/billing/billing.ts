@@ -15,7 +15,9 @@ import {
   voidInvoice,
   type MeteroidInvoice,
 } from "@/lib/billing/meteroid";
-import { formatMoney, MAX_PACKS, PACK_CENTS, PACK_CREDITS, PACK_VALID_DAYS, packPrice } from "@/lib/billing/pricing";
+import { formatMoney, MAX_PACKS, PACK_CREDITS, PACK_VALID_DAYS, packPrice } from "@/lib/billing/pricing";
+import { currencyFor, isBillingCurrency, PACK_PRICES } from "@/lib/billing/currency";
+import { payingAutoRenew } from "@/lib/billing/autorenew-state";
 import { billingDocument, receiptNumber, renderInvoice, renderReceipt } from "@/lib/billing/documents";
 import { closePaymentLink, ensurePaymentLink, reconcilePaymentLink } from "@/lib/billing/razorpay";
 import { orgName } from "@/lib/invite/person-email";
@@ -44,7 +46,7 @@ type Tx = Prisma.TransactionClient;
 const DAY_MS = 86_400_000;
 
 /** Meteroid refused or couldn't be reached: nothing changed; the person tries again (rule 26). */
-async function viaMeteroid<T>(what: string, call: () => Promise<T>): Promise<T> {
+export async function viaMeteroid<T>(what: string, call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
@@ -57,14 +59,14 @@ async function viaMeteroid<T>(what: string, call: () => Promise<T>): Promise<T> 
 }
 
 /** One billing change at a time per org (upgrade, packs, details): a second click waits for the first. */
-function locked<T>(orgId: string, work: (tx: Tx) => Promise<T>) {
+export function locked<T>(orgId: string, work: (tx: Tx) => Promise<T>) {
   return db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`billing:${orgId}`}))`;
     return work(tx);
   }, { timeout: 60_000, maxWait: 30_000 });
 }
 
-async function billingOf(orgId: string, tx: Tx | typeof db = db) {
+export async function billingOf(orgId: string, tx: Tx | typeof db = db) {
   const billing = await tx.orgBilling.findUnique({ where: { orgId } });
   if (!billing) throw new BillingError("Billing isn't set up for this organization yet. Contact TrainerTwin.", 404);
   return billing;
@@ -79,12 +81,27 @@ const dateOnly = (date: Date) => date.toISOString().slice(0, 10);
 const utcDay = (iso: string) => new Date(`${iso.slice(0, 10)}T00:00:00.000Z`);
 export const overdueFrom = (dueDate: Date | string) => new Date(utcDay(typeof dueDate === "string" ? dueDate : dateOnly(dueDate)).getTime() + DAY_MS);
 export const remindAt = (dueDate: Date | string) => new Date(utcDay(typeof dueDate === "string" ? dueDate : dateOnly(dueDate)).getTime() - DAY_MS);
-const shortDay = (date: Date) => date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+export const shortDay = (date: Date) => date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Billing details (rules 6–9)
 
-/** Saves billing details: Meteroid's customer first, then the app's copy. Throws BillingError (400, 404, 502). */
+/**
+ * The currency saving these details bills the org in (rules 36–37). On Trial with no paid subscription coming, it
+ * follows the country. Once the org has a paid subscription (Paid, or an upgrade waiting), its currency stays: a new
+ * country that would bill in another currency is refused (409), and staff move the org. Unchanged country: unchanged.
+ */
+export function currencyAfterSave(billing: Pick<OrgBilling, "plan" | "paidSubscriptionId" | "currency" | "billingDetails">, details: BillingDetails) {
+  const wanted = currencyFor(details.country);
+  if (billing.plan === "trial" && !billing.paidSubscriptionId) return wanted;
+  const before = detailsOf(billing);
+  if (before && currencyFor(before.country) !== wanted && wanted !== billing.currency) {
+    throw new BillingError(`Your plan is billed in ${billing.currency}. To bill in ${wanted}, contact TrainerTwin.`, 409);
+  }
+  return billing.currency;
+}
+
+/** Saves billing details: Meteroid's customer first, then the app's copy. Throws BillingError (400, 404, 409, 502). */
 export async function saveBillingDetails(orgId: string, input: unknown) {
   const parsed = billingDetailsInput.safeParse(input);
   if (!parsed.success) {
@@ -94,8 +111,9 @@ export async function saveBillingDetails(orgId: string, input: unknown) {
   const details = parsed.data;
   return locked(orgId, async (tx) => {
     const billing = await billingOf(orgId, tx);
-    await viaMeteroid("saving billing details", () => patchCustomer(billing.meteroidCustomerId, meteroidCustomerPatch(details)));
-    await tx.orgBilling.update({ where: { orgId }, data: { billingDetails: details as unknown as Prisma.InputJsonValue } });
+    const currency = currencyAfterSave(billing, details);
+    await viaMeteroid("saving billing details", () => patchCustomer(billing.meteroidCustomerId, meteroidCustomerPatch(details, currency)));
+    await tx.orgBilling.update({ where: { orgId }, data: { billingDetails: details as unknown as Prisma.InputJsonValue, currency } });
     return details;
   });
 }
@@ -105,8 +123,8 @@ export async function saveBillingDetails(orgId: string, input: unknown) {
 // the org's own plan, and its first invoice arrives here like any other.
 
 /** The invoice's payment link for someone waiting on it; a Razorpay failure leaves them the email and bank transfer. */
-async function payLinkQuietly(invoiceId: string) {
-  return ensurePaymentLink(invoiceId).catch((error: unknown) => {
+async function payLinkQuietly(invoiceId: string, now = new Date()) {
+  return ensurePaymentLink(invoiceId, now).catch((error: unknown) => {
     console.error(`[billing] payment link for ${invoiceId}:`, error instanceof Error ? error.message : error);
     return null;
   });
@@ -129,7 +147,17 @@ export async function buyPacks(orgId: string, packs: number, requestId: string) 
     if (!details) throw new BillingError("Add your billing details first: they go on the invoice.", 400);
     if (billing.plan !== "paid") throw new BillingError("Minute packs are available on the Paid plan. Upgrade first.", 409);
     if (billing.pausedAt) throw new BillingError("Your plan is paused: pay the overdue invoice first.", 409);
-    const price = packPrice(packs, taxFor(details).lines);
+    if (!isBillingCurrency(billing.currency)) throw new BillingError(`Minute packs aren't sold in ${billing.currency} yet. Contact TrainerTwin.`, 409);
+    // Rule 37: the org's plan must bill in its currency too (staff set it up wrong otherwise).
+    const plan = await tx.billingInvoice.findFirst({
+      where: { orgId, subscriptionId: billing.paidSubscriptionId, kind: { in: ["upgrade", "renewal"] }, status: { not: "void" } },
+      orderBy: { issuedAt: "desc" }, select: { currency: true },
+    });
+    if (plan && plan.currency !== billing.currency) {
+      console.error(`[billing] ${orgId}: plan bills in ${plan.currency}, the org in ${billing.currency}: packs refused, staff to fix`);
+      throw new BillingError("Your plan's currency doesn't match your billing currency. Contact TrainerTwin.", 409);
+    }
+    const price = packPrice(packs, taxFor(details).lines, billing.currency);
     const { invoiceId } = await viaMeteroid("creating the pack invoice", () => createPackInvoice({
       customerId: billing.meteroidCustomerId, credits: price.credits, unitPrice: price.unitPrice, expiresAt: packExpiry(), key: `pack-${orgId}-${requestId}`,
     }));
@@ -155,6 +183,11 @@ async function kindOf(invoice: MeteroidInvoice, billing: OrgBilling): Promise<Bi
     let paidSub = invoice.subscriptionId === billing.paidSubscriptionId;
     if (!paidSub && billing.plan === "trial" && !billing.paidSubscriptionId) {
       const sub = await getSubscription(invoice.subscriptionId);
+      // Rule 37: a subscription in another currency than the org's isn't adopted (staff set it up wrong).
+      if (sub.planName !== TRIAL_PLAN && LIVE_SUBSCRIPTION.includes(sub.status) && invoice.currency !== billing.currency) {
+        console.error(`[billing] ${billing.orgId}: subscription ${sub.id} bills in ${invoice.currency}, the org in ${billing.currency}: not adopted, staff to fix`);
+        return "other";
+      }
       if (sub.planName !== TRIAL_PLAN && LIVE_SUBSCRIPTION.includes(sub.status)) {
         await db.orgBilling.updateMany({ where: { orgId: billing.orgId, paidSubscriptionId: null }, data: { paidSubscriptionId: sub.id } });
         // Two new subscriptions at once: only the one that became the org's paid subscription is its upgrade.
@@ -168,7 +201,7 @@ async function kindOf(invoice: MeteroidInvoice, billing: OrgBilling): Promise<Bi
 }
 
 /** A subscription that still bills (Meteroid statuses); anything else is cancelled, ended or not started. */
-const LIVE_SUBSCRIPTION = ["ACTIVE", "PENDING_ACTIVATION", "PENDING_CHARGE"];
+export const LIVE_SUBSCRIPTION = ["ACTIVE", "PENDING_ACTIVATION", "PENDING_CHARGE"];
 const ENDED_SUBSCRIPTION = ["CANCELLED", "COMPLETED", "ABORTED"];
 
 const statusOf = (invoice: MeteroidInvoice): BillingInvoice["status"] =>
@@ -214,6 +247,12 @@ export async function syncInvoice(invoiceId: string, orgId?: string | null, paid
   const org = orgId ?? (await orgOfCustomer(invoice.customerId));
   if (!org) return null;
   const row = await recordInvoice(invoice, org);
+  // Rule 42: a renewal arriving after its auto-renew charge is settled by it now (so it's paid before its emails).
+  if (row?.kind === "renewal" && row.status === "unpaid" && (await db.billingAutoCharge.count({ where: { orgId: org, status: "unapplied" } }))) {
+    const { applyCharges } = await import("@/lib/billing/autorenew"); // dynamic: autorenew imports this module
+    const applied = (await applyCharges(org)).some((result) => result.status === "applied" && result.invoiceId === row!.id);
+    if (applied) return db.billingInvoice.findUnique({ where: { id: row.id } }); // applyCharges started its workflows
+  }
   if (row) await startInvoiceWorkflows(row, paid);
   return row;
 }
@@ -278,6 +317,8 @@ export async function invoiceOverdue(invoiceId: string, now = new Date()) {
   if (row.status !== "unpaid" && !cancelling) return { action: "none" as const, status: row.status };
 
   if (row.kind === "renewal") {
+    // Rule 45: auto-renew is still retrying the card (Razorpay: 3 days): no pause yet. Never more than 4 days past due.
+    if (await payingAutoRenew(row, now)) return { action: "none" as const, status: row.status };
     row = await db.billingInvoice.update({ where: { id: row.id }, data: { overdueAt: row.overdueAt ?? new Date() } });
     await pauseFor(row);
     // Paid while we paused (Meteroid shows payments a moment late): undo it the way a payment does.
@@ -288,7 +329,12 @@ export async function invoiceOverdue(invoiceId: string, now = new Date()) {
     // Only the org's current Paid subscription pauses it (an old, cancelled one doesn't): no pause, no email.
     const paused = await db.orgBilling.count({ where: { orgId: row.orgId, pausedAt: { not: null }, paidSubscriptionId: row.subscriptionId } });
     if (!paused) return { action: "none" as const, status: row.status };
-    await emailOnce(row, "paused");
+    // A renewal auto-renew was meant to pay has no link yet (rule 44): it gets one now, so the paused email can be paid.
+    if (!row.paymentLinkId) {
+      await payLinkQuietly(row.id, now);
+      row = await db.billingInvoice.findUniqueOrThrow({ where: { id: row.id } });
+    }
+    await emailOnce(row, "paused", null, now);
     return { action: "paused" as const };
   }
 
@@ -315,10 +361,11 @@ export async function invoiceOverdue(invoiceId: string, now = new Date()) {
   return { action: "none" as const, status: row.status };
 }
 
-/** Rule 14: on the day before a renewal's due date (UTC), if it's still unpaid; never on another day. */
+/** Rule 14: on the day before a renewal's due date (UTC), if it's still unpaid; never on another day. Not for one auto-renew pays (rule 44). */
 export async function invoiceReminder(invoiceId: string, now = new Date()) {
   const row = await refreshed(invoiceId);
   if (row.kind !== "renewal" || row.status !== "unpaid") return false;
+  if (await payingAutoRenew(row)) return false;
   if (now < remindAt(row.dueDate) || now >= utcDay(dateOnly(row.dueDate))) return false;
   return emailOnce(row, "reminder");
 }
@@ -353,9 +400,7 @@ export async function invoicePaid(invoiceId: string, now = new Date()) {
     if (!stillOverdue) await db.orgBilling.updateMany({ where: { orgId: row.orgId, pausedAt: { not: null } }, data: { pausedAt: null } });
     // Said from the org's state now, so a retried step says the same thing.
     const paused = (await db.orgBilling.findUniqueOrThrow({ where: { orgId: row.orgId }, select: { pausedAt: true } })).pausedAt;
-    outcome = paused
-      ? "Your plan stays paused until the other overdue invoice is paid."
-      : "Your plan is active: calls and credits work as normal.";
+    outcome = paused ? "Your plan stays paused until the other overdue invoice is paid." : "Your plan is active: calls and credits work as normal.";
   } else if (row.kind === "pack") {
     outcome = `${row.credits} credits are being added to your organization (you'll get a separate email when they arrive).`;
   }
@@ -371,9 +416,15 @@ export async function invoiceVoided(invoiceId: string) {
   if (row) await closePaymentLink(row);
 }
 
-/** Rule 18: the org's Paid subscription was cancelled or ended in Meteroid: back to Trial, unpaused. */
+/** Rule 18: the org's Paid subscription was cancelled or ended in Meteroid: back to Trial, unpaused; its auto-renew ends (rule 49). */
 export async function paidSubscriptionEnded(subscriptionId: string) {
-  return (await db.orgBilling.updateMany({ where: { paidSubscriptionId: subscriptionId }, data: { plan: "trial", paidSubscriptionId: null, pausedAt: null } })).count === 1;
+  const billing = await db.orgBilling.findUnique({ where: { paidSubscriptionId: subscriptionId }, select: { orgId: true } });
+  const ended = (await db.orgBilling.updateMany({ where: { paidSubscriptionId: subscriptionId }, data: { plan: "trial", paidSubscriptionId: null, pausedAt: null } })).count === 1;
+  if (billing) {
+    const { endAutoRenewForPlan } = await import("@/lib/billing/autorenew"); // dynamic: autorenew imports this module
+    await endAutoRenewForPlan(billing.orgId).catch((error: unknown) => console.error(`[billing] ${billing.orgId}: ending auto-renew:`, error));
+  }
+  return ended;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -382,7 +433,7 @@ export async function paidSubscriptionEnded(subscriptionId: string) {
 const EMAIL_FIELD = { issued: "issuedEmailAt", reminder: "reminderAt", paused: "overdueEmailAt", upgrade_cancelled: "overdueEmailAt", paid: "paidEmailAt" } as const;
 
 /** Where billing emails go: the billing emails, or the org admin when there are none. */
-async function recipients(orgId: string) {
+export async function recipients(orgId: string) {
   const billing = await db.orgBilling.findUniqueOrThrow({ where: { orgId } });
   const emails = detailsOf(billing)?.emails ?? [];
   if (emails.length) return emails;
@@ -425,10 +476,12 @@ async function keptPdf(row: Pick<BillingInvoice, "id" | "orgId" | "number">, fie
   }, { timeout: 60_000, maxWait: 60_000 });
 }
 
-/** The tax invoice PDF (lib/billing/documents.ts), kept as first sent. */
-export async function invoicePdf(row: Pick<BillingInvoice, "id" | "orgId" | "number" | "status" | "paymentLinkUrl" | "invoicePdfKey">) {
-  return keptPdf(row, "invoicePdfKey", row.invoicePdfKey, async () =>
-    renderInvoice(await documentOf(row), row.status === "unpaid" ? row.paymentLinkUrl : null, row.status === "unpaid"));
+/** The tax invoice PDF (lib/billing/documents.ts), kept as first sent. One auto-renew pays carries no way to pay (rule 44). */
+export async function invoicePdf(row: Pick<BillingInvoice, "id" | "orgId" | "number" | "status" | "paymentLinkUrl" | "invoicePdfKey" | "kind" | "subscriptionId" | "periodStart" | "issuedAt" | "dueDate">) {
+  return keptPdf(row, "invoicePdfKey", row.invoicePdfKey, async () => {
+    const payable = row.status === "unpaid" && !(await payingAutoRenew(row));
+    return renderInvoice(await documentOf(row), payable ? row.paymentLinkUrl : null, payable);
+  });
 }
 
 /** The receipt PDF of a paid invoice, kept as first sent. */
@@ -439,10 +492,22 @@ export async function receiptPdf(row: BillingInvoice) {
 /**
  * Sends one billing email for the invoice, once: the app's record of it is checked first (a retry days later doesn't
  * send it again), and Resend's key covers a retry while it's being sent. Returns whether it was sent now.
+ * `payNow`: the issued email again, for a renewal whose issued email auto-renew skipped and that is now paid as before
+ * (rule 46); its own Resend key, and it doesn't touch the marker.
  */
-async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null) {
+async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], outcome: string | null = null, now = new Date(), payNow = false) {
   const field = EMAIL_FIELD[event];
-  if (row[field]) return false;
+  if (row[field] && !payNow) return false;
+  const charged = (await db.billingAutoCharge.count({ where: { invoiceId: row.id, status: "applied" } })) > 0;
+  // Rule 44: auto-renew will charge this one (or already did): no issued email (the paid one carries the invoice), no
+  // Pay now, no reminder. The issued step is done: if auto-renew can't pay it after all, renewalsBackToPayNow sends it.
+  const auto = row.status === "unpaid" ? await payingAutoRenew(row, now) : null;
+  if (event === "issued" && !payNow && (charged || auto)) {
+    await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
+    return false;
+  }
+  if (auto && event === "reminder") return false;
+  const autoRenew = event === "paid" && charged ? "charged" : event === "paused" && (await autoRenewFailed(row)) ? "failed" : auto ? "paying" : null;
   const to = await recipients(row.orgId);
   if (!to.length) {
     console.error(`[billing] ${row.orgId}: no one to email about ${row.number} (${event})`);
@@ -454,7 +519,7 @@ async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], 
   const result = await sendBillingEmail({
     to,
     attachments,
-    idempotencyKey: `billing-${event}-${row.id}`,
+    idempotencyKey: `billing-${event}-${row.id}${payNow ? "-paynow" : ""}`,
     args: {
       event,
       orgName: await orgName(row.orgId),
@@ -463,13 +528,35 @@ async function emailOnce(row: BillingInvoice, event: BillingEmailArgs["event"], 
       dueDate: shortDay(row.dueDate),
       description: describeInvoice(row),
       billingUrl: `${studioUrl()}billing`,
-      payUrl: row.status === "unpaid" ? row.paymentLinkUrl : null,
+      payUrl: row.status === "unpaid" && !auto ? row.paymentLinkUrl : null,
       outcome,
+      autoRenew,
     },
   });
   if (!result.success && result.error !== "RESEND_API_KEY is not set") throw new Error(`Billing email ${event} for ${row.number}: ${result.error}`);
-  await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
+  if (!payNow) await db.billingInvoice.update({ where: { id: row.id }, data: { [field]: new Date() } });
   return true;
+}
+
+/**
+ * Rules 45–46: auto-renew tried this renewal and couldn't charge it: its "payment didn't go through" email went around
+ * when the renewal arrived or after (Razorpay can charge before Meteroid issues it, rule 42), and no charge since
+ * (a charge clears it). An older failure (a later renewal of a halted auto-renew) doesn't count.
+ */
+async function autoRenewFailed(row: Pick<BillingInvoice, "orgId" | "kind" | "subscriptionId" | "createdAt">) {
+  if (row.kind !== "renewal" || !row.subscriptionId) return false;
+  const since = new Date(row.createdAt.getTime() - 2 * DAY_MS);
+  return (await db.billingAutoRenew.count({ where: { orgId: row.orgId, meteroidSubscriptionId: row.subscriptionId, failedEmailAt: { gte: since } } })) > 0;
+}
+
+/**
+ * Rule 46: a renewal auto-renew was meant to pay is back to Pay now before it's overdue: its invoice email, now with
+ * Pay now (its first issued email was skipped, rule 44). Overdue ones get the "plan paused" email instead.
+ */
+export async function invoicePayNowEmail(invoiceId: string, now = new Date()) {
+  const row = await db.billingInvoice.findUniqueOrThrow({ where: { id: invoiceId } });
+  if (row.status !== "unpaid" || !row.paymentLinkUrl || now >= overdueFrom(row.dueDate)) return false;
+  return emailOnce(row, "issued", null, now, true);
 }
 
 /** The invoice-issued workflow's email step. */
@@ -542,6 +629,13 @@ export async function syncOrgInvoices(orgId: string, now = new Date()) {
   if (current.paidSubscriptionId && ENDED_SUBSCRIPTION.includes((await getSubscription(current.paidSubscriptionId)).status)) {
     if (await paidSubscriptionEnded(current.paidSubscriptionId)) repaired++;
   }
+  // Rule 52: auto-renew's missed charges, state and mismatches.
+  try {
+    const { syncAutoRenew } = await import("@/lib/billing/autorenew"); // dynamic: autorenew imports this module
+    repaired += (await syncAutoRenew(orgId, now)).repaired;
+  } catch (error) {
+    console.error(`[billing] ${orgId}: auto-renew:`, error instanceof Error ? error.message : error);
+  }
   return { invoices, repaired };
 }
 
@@ -572,16 +666,23 @@ export type BillingInvoiceView = {
   totalCents: number;
   currency: string;
   subscriptionId: string | null;
-  /** Razorpay's payment page while it's unpaid (rule 28). */
+  /** Razorpay's payment page while it's unpaid (rule 28); none while auto-renew will charge it (rule 44). */
   payUrl: string | null;
+  /** Auto-renew will charge it (rule 44). */
+  autoPay: boolean;
   issuedAt: string;
   dueDate: string;
   paidAt: string | null;
 };
 
 export async function billingOverview(orgId: string, now = new Date()) {
-  const billing = await db.orgBilling.findUnique({ where: { orgId }, include: { invoices: { orderBy: { issuedAt: "desc" }, take: 100 } } });
+  const billing = await db.orgBilling.findUnique({ where: { orgId }, include: { invoices: { orderBy: { issuedAt: "desc" }, take: 100, include: { autoCharge: { select: { id: true } } } } } });
   if (!billing) return { billed: false as const };
+  const { autoRenewView } = await import("@/lib/billing/autorenew"); // dynamic: autorenew imports this module
+  const autoRenew = await autoRenewView(orgId);
+  // Rule 44: renewals auto-renew will charge get no Pay now.
+  const autoPays = new Set<string>();
+  for (const row of billing.invoices) if (row.status === "unpaid" && (await payingAutoRenew(row))) autoPays.add(row.id);
   const invoices: BillingInvoiceView[] = billing.invoices.map((row) => ({
     id: row.id,
     number: row.number,
@@ -591,7 +692,8 @@ export async function billingOverview(orgId: string, now = new Date()) {
     totalCents: row.totalCents,
     currency: row.currency,
     subscriptionId: row.subscriptionId,
-    payUrl: row.status === "unpaid" ? row.paymentLinkUrl : null,
+    payUrl: row.status === "unpaid" && !autoPays.has(row.id) ? row.paymentLinkUrl : null,
+    autoPay: autoPays.has(row.id),
     issuedAt: row.issuedAt.toISOString(),
     dueDate: dateOnly(row.dueDate),
     paidAt: row.paidAt?.toISOString() ?? null,
@@ -616,10 +718,13 @@ export async function billingOverview(orgId: string, now = new Date()) {
     dueInvoice: dueSoon,
     // The paid plan's price, as Meteroid last invoiced it (tax included); the plan itself lives in Meteroid.
     planCents: billing.invoices.find((row) => row.subscriptionId === billing.paidSubscriptionId && row.status !== "void" && (row.kind === "upgrade" || row.kind === "renewal"))?.totalCents ?? null,
+    planCurrency: billing.invoices.find((row) => row.subscriptionId === billing.paidSubscriptionId && row.status !== "void" && (row.kind === "upgrade" || row.kind === "renewal"))?.currency ?? billing.currency,
     renewsOn,
     details,
     tax: details ? taxFor(details).kind : null,
-    pack: { credits: PACK_CREDITS, cents: PACK_CENTS, maxPacks: MAX_PACKS },
+    currency: billing.currency,
+    autoRenew,
+    pack: { credits: PACK_CREDITS, cents: PACK_PRICES[billing.currency] ?? null, currency: billing.currency, maxPacks: MAX_PACKS },
     invoices,
   };
 }
