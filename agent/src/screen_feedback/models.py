@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
-from livekit import rtc
 from pydantic import BaseModel, Field
 
 
@@ -26,7 +26,7 @@ class ScreenFeedbackTrigger(Enum):
 
 @dataclass(frozen=True)
 class ScreenSnapshot:
-    frame: rtc.VideoFrame
+    frame: Any  # a decoded video frame (av.VideoFrame), turned into a picture only when it is looked at
     question: dict[str, str]
     revision: int
     inactive_seconds: float

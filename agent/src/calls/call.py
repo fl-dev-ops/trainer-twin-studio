@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
+from av import VideoFrame
 from loguru import logger
 from openai import AsyncOpenAI
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -63,6 +64,7 @@ from calls.settings import CallResult, CallSettings
 from calls.turn_detector import FinishedSpeaking, TurnDetector
 from calls.usage_meter import UsageMeter
 from calls.voice import build_voice
+from screen_feedback.runtime import SURFACE_STATE_TYPE, ScreenFeedbackRuntime
 from usage import UsageReporter
 
 OPENING_SIGNAL = "session-start"
@@ -174,6 +176,15 @@ class Call:
         self._turn = 0
         self._brain_failed_at = 0.0
         self._brain_failures = 0
+        self._learner_speaking = False
+        self._screen = None if settings.anonymous else ScreenFeedbackRuntime(
+            name=settings.session_id,
+            quiet=lambda: self._worker is not None and self._quiet() and not self._learner_speaking,
+            say=self._say_nudge,
+            tell_page=self._tell_browser,
+            note_sink=self._note_for_brain,
+            usage_sink=usage.add_llm_usage if usage is not None else None,
+        )
 
     # ---- rules ----
 
@@ -194,6 +205,8 @@ class Call:
             self._spawn(self._end_at_deadline())
         if self._usage is not None:
             self._usage.start()
+        if self._screen is not None:
+            self._screen.start()
         self._away = self._spawn(self._wait_for_learner(UNUSED_CALL_SECONDS, "learner never joined"))
         try:
             await self._over.wait()
@@ -202,6 +215,8 @@ class Call:
             if self._connection is not None:
                 await asyncio.gather(self._connection, return_exceptions=True)
             await self._stop_tasks()
+            if self._screen is not None:
+                await self._screen.close()
             logger.info("Call {} finished: {} ({})", self.settings.session_id, self.result.status, self.result.reason)
         return self.result
 
@@ -308,11 +323,42 @@ class Call:
         self._bind(transport, worker, llm, users, assistants, speech, latency)
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
+        screen = self._spawn(self._read_screen(connection)) if self._screen is not None else None
         try:
             await runner.run()
         finally:
+            if screen is not None:
+                screen.cancel()
             await self._disconnected(worker)  # it also ends by itself when a service fails for good
             await connection.disconnect()
+
+    async def _read_screen(self, connection: SmallWebRTCConnection) -> None:
+        """Keeps the latest frame of the learner's screen share, while the observer wants one.
+
+        Frames are decoded only while read, and turned into a picture only when the observer looks at one."""
+        assert self._screen is not None
+        track = None
+        while True:
+            if not self._screen.wants_frames or not connection.is_connected():
+                await asyncio.sleep(0.5)
+                continue
+            track = track or connection.screen_video_input_track()
+            if track is None:
+                await asyncio.sleep(2)
+                continue
+            try:
+                frame = await asyncio.wait_for(track.recv(), 2)
+            except TimeoutError:
+                continue
+            except Exception as error:  # the track ended; a new share comes with a renegotiation
+                logger.debug("Call {}: screen share stopped: {}", self.settings.session_id, error)
+                track = None
+                await asyncio.sleep(1)
+                continue
+            if isinstance(frame, VideoFrame):
+                self._screen.latest_frame = frame
+            else:
+                await asyncio.sleep(0.2)
 
     def _bind(self, transport, worker, llm, users, assistants, speech, latency) -> None:
         @transport.event_handler("on_client_connected")
@@ -329,10 +375,12 @@ class Call:
 
         @users.event_handler("on_user_turn_started")
         async def on_user_started(*_args):
+            self._learner_speaking = True
             self._cancel_silence()
 
         @users.event_handler("on_user_turn_stopped")
         async def on_user_stopped(_aggregator, _strategy, message):
+            self._learner_speaking = False
             if message.content:
                 self._turn += 1
                 await self._say_transcript("user", message.content, _epoch(message.timestamp))
@@ -381,6 +429,9 @@ class Call:
             self._spawn(self.end_after_goodbye())
         elif kind == "begin-opening":
             self._opening_release.set()
+        elif kind == SURFACE_STATE_TYPE:
+            if self._screen is not None:
+                self._screen.surface_state(data)
         elif self.settings.anonymous or not self.input_allowed():
             return
         elif kind == "chat-message":
@@ -446,6 +497,15 @@ class Call:
         self._turn += 1
         await self._say_transcript("user", text, time.time())
         await self._ask_brain("user", text)
+
+    async def _say_nudge(self, text: str) -> None:
+        """The screen observer's nudge: spoken, but kept out of the conversation; the brain gets a note instead."""
+        if self._worker is not None:
+            await self._worker.queue_frame(TTSSpeakFrame(text, append_to_context=False))
+
+    async def _note_for_brain(self, text: str) -> None:
+        if self._worker is not None:
+            await self._worker.queue_frame(LLMMessagesAppendFrame([{"role": "developer", "content": text}], run_llm=False))
 
     async def _brain_failed(self) -> None:
         """Say so instead of going quiet; after several failures in a row, end the call."""

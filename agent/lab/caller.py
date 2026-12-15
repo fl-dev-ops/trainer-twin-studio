@@ -5,6 +5,7 @@
     uv run python lab/caller.py --scenario cut   talks over the agent, which must stop
     uv run python lab/caller.py --scenario limit a 45-second call: the agent must say goodbye, then hang up
     uv run python lab/caller.py --scenario refresh   the page is reloaded mid-call: the conversation must go on
+    uv run python lab/caller.py --scenario screen    shares a screen with a wrong approach to a coding question
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ from pathlib import Path
 import httpx
 import numpy as np
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
-from aiortc.mediastreams import AudioStreamTrack, MediaStreamError
-from av import AudioFrame, AudioResampler
+from aiortc.mediastreams import AudioStreamTrack, MediaStreamError, VideoStreamTrack
+from av import AudioFrame, AudioResampler, VideoFrame
+from PIL import Image, ImageDraw, ImageFont
 
 RATE = 48_000
 STEP = RATE // 50
@@ -77,6 +79,38 @@ class Microphone(AudioStreamTrack):
         return frame
 
 
+SCREEN_QUESTION = "Return the k largest numbers from a stream of ten billion numbers, using O(k) memory."
+SCREEN_CODE = """def k_largest(stream, k):
+    # keep everything, then sort it
+    everything = []
+    for number in stream:
+        everything.append(number)
+    everything.sort(reverse=True)
+    return everything[:k]
+"""
+
+
+class Screen(VideoStreamTrack):
+    """A shared screen: a 1920x1080 editor, two frames a second."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        picture = Image.new("RGB", (1920, 1080), (30, 30, 30))
+        draw = ImageDraw.Draw(picture)
+        draw.text((60, 40), "Question: " + SCREEN_QUESTION, fill=(230, 230, 230), font=ImageFont.load_default(size=30))
+        for number, line in enumerate(SCREEN_CODE.splitlines(), 1):
+            draw.text((60, 120 + number * 48), f"{number:>2}  {line}", fill=(200, 220, 255), font=ImageFont.load_default(size=36))
+        self.picture = picture
+        self._count = 0
+
+    async def recv(self) -> VideoFrame:
+        await asyncio.sleep(0.5)
+        frame = VideoFrame.from_image(self.picture)
+        frame.pts, frame.time_base = self._count * 45_000, fractions.Fraction(1, 90_000)
+        self._count += 1
+        return frame
+
+
 class Caller:
     def __init__(self, base: str) -> None:
         # Without its default public address lookup, which adds 5 s to every connection.
@@ -85,9 +119,12 @@ class Caller:
         self.messages: list[dict] = []
         self.ready, self.ended = asyncio.Event(), asyncio.Event()
 
-    async def connect(self, minutes: float = 10, turns: str = "own", call: dict | None = None) -> None:
+    async def connect(self, minutes: float = 10, turns: str = "own", call: dict | None = None, screen: bool = False) -> None:
         """`call`: one that is already running, as after a page refresh."""
         self.pc.addTransceiver(self.mic, direction="sendrecv")
+        if screen:  # as the browser: microphone, camera, then screen
+            self.pc.addTransceiver("video", direction="inactive")
+            self.pc.addTransceiver(Screen(), direction="sendonly")
         self.channel = self.pc.createDataChannel("chat", ordered=True)
 
         @self.pc.on("track")
@@ -252,6 +289,26 @@ async def refresh(caller: Caller, audio: list[np.ndarray]) -> None:
     await again.close()
 
 
+async def shared_screen(caller: Caller) -> None:
+    """The observer should notice the approach cannot work, say so, and point at the lines."""
+    await opening(caller)
+    await caller.agent_finishes()
+    state = {"visible": True, "surface": "code", "question_id": "q-stream", "question": SCREEN_QUESTION, "question_type": "coding"}
+    caller.tell("candidate_surface_state", **state, content_revision=1)
+    await asyncio.sleep(3)
+    caller.tell("candidate_surface_state", **state, content_revision=2)  # the learner typed
+    began = time.perf_counter()
+    try:
+        heard = await caller.agent_starts(began, timeout=60)
+        await caller.agent_finishes()
+        highlights = [data for data in caller.messages if data["type"] == "screen_feedback_highlight"]
+        print(f"RESULT the observer spoke {heard - began:.1f}s after the change; highlight: {highlights}")
+    except TimeoutError:
+        print("RESULT the observer said nothing in 60s")
+    caller.tell("end-call")
+    await asyncio.wait_for(caller.ended.wait(), 30)
+
+
 async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> None:
     await opening(caller)
     await caller.agent_finishes()
@@ -276,13 +333,13 @@ async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:7860")
-    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short", "refresh"], default="full")
+    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short", "refresh", "screen"], default="full")
     parser.add_argument("--turns", choices=["own", "flux"], default="own")
     options = parser.parse_args()
-    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "refresh": LINES[:2], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."]}[options.scenario]
+    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "refresh": LINES[:2], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."], "screen": []}[options.scenario]
     audio = [spoken(line) for line in words]  # before connecting: this blocks
     caller = Caller(options.base)
-    await caller.connect(minutes=0.75 if options.scenario == "limit" else 10, turns=options.turns)
+    await caller.connect(minutes=0.75 if options.scenario == "limit" else 10, turns=options.turns, screen=options.scenario == "screen")
     try:
         if options.scenario == "full":
             await full(caller, audio)
@@ -294,6 +351,8 @@ async def main() -> None:
             print(f"RESULT call closed after {time.perf_counter() - began:.0f}s; agent last heard at {caller.loud_at[-1] - began:.0f}s")
         elif options.scenario == "refresh":
             await refresh(caller, audio)
+        elif options.scenario == "screen":
+            await shared_screen(caller)
         elif options.scenario in ("pause", "short"):
             await (pauses if options.scenario == "pause" else short_answers)(caller, audio)
         else:
