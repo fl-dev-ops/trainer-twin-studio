@@ -526,7 +526,6 @@ class Call:
 
     async def _give_up(self) -> None:
         await self._speak_line(BRAIN_GAVE_UP_LINE, 15)
-        await self._tell_browser({"type": "session-ended", "status": "failed"})
         await self._finish("FAILED", "brain unavailable")
 
     async def _speak_line(self, line: str, timeout: float) -> None:
@@ -567,7 +566,6 @@ class Call:
             await asyncio.wait_for(self._until_quiet(), GOODBYE_PLAYOUT_TIMEOUT)
         except TimeoutError:
             pass
-        await self._tell_browser({"type": "session-ended", "status": "completed"})
         await self._finish("COMPLETED", "ended")
 
     async def _end_at_deadline(self) -> None:
@@ -602,6 +600,8 @@ class Call:
         self.result.status, self.result.reason = status, reason
         self._over.set()
         if self._worker is not None:
+            # Every ending, so the page can say why: "completed", "abandoned" or "failed", and the reason.
+            await self._tell_browser({"type": "session-ended", "status": status.lower(), "reason": reason})
             await self._worker.cancel(reason=reason)
 
     # ---- small things ----

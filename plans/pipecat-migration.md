@@ -82,7 +82,10 @@ Checked against `pipecat-ai` 1.18.0, `client-js` 1.19.0 and `small-webrtc-transp
   `plans/shared-skills-live-verification.md`) is removed too; `lab/caller.py` against a real server replaces it.
 - Checked: a clean `uv sync --locked --no-dev` install (as the Dockerfile) has no LiveKit, downloads the turn model,
   refuses to start without its settings, and a full call through `python -m calls` reported and posted usage. The image
-  itself was not built: no Docker on the Mac Mini. Silence rules and whiteboard/code answers have unit tests only.
+  itself was not built: no Docker on the Mac Mini.
+- Live calls on the test page (2026-12-15): code in three parts out of order is joined right; a signed whiteboard result
+  is accepted once and a replay refused; neither shows as a caption. Silence: nudge after 63 s, goodbye and end
+  (ABANDONED) at 120 s. Every ending now sends `session-ended` with its status and reason, so the page can say why.
 - Left for later phases: the web must handle `session-ended` with status `failed`, send `userId` (Langfuse user) and the
   surface state as a call message; ICE servers for a real server (phase 5); specs still describe the LiveKit agent.
 

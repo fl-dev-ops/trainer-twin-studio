@@ -269,6 +269,9 @@ async def test_silence_ends_the_call_unless_the_learner_speaks(make_call, monkey
     await asyncio.sleep(0.1)
     assert (call.result.status, call.result.reason) == ("ABANDONED", "silence")
     assert len(call.lines) == 1
+    call._worker.rtvi.send_server_message.assert_awaited_once_with(
+        {"type": "session-ended", "status": "abandoned", "reason": "silence"}
+    )
 
 
 async def test_a_learner_who_comes_back_continues_and_one_who_does_not_ends_the_call(make_call, monkeypatch):

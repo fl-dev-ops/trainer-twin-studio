@@ -6,6 +6,8 @@
     uv run python lab/caller.py --scenario limit a 45-second call: the agent must say goodbye, then hang up
     uv run python lab/caller.py --scenario refresh   the page is reloaded mid-call: the conversation must go on
     uv run python lab/caller.py --scenario screen    shares a screen with a wrong approach to a coding question
+    uv run python lab/caller.py --scenario answers   sends code in parts and a signed whiteboard result (needs LAB_SECRET)
+    uv run python lab/caller.py --scenario silence   says nothing: a nudge after 60 s, a goodbye and the end at 120 s
 """
 
 from __future__ import annotations
@@ -13,7 +15,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fractions
+import hashlib
+import hmac
 import json
+import os
 import statistics
 import subprocess
 import tempfile
@@ -309,6 +314,53 @@ async def shared_screen(caller: Caller) -> None:
     await asyncio.wait_for(caller.ended.wait(), 30)
 
 
+async def answers(caller: Caller) -> None:
+    """Code in three parts, out of order, then a whiteboard result signed as the web signs it, then the same again."""
+    await opening(caller)
+    await caller.agent_finishes()
+    code = "def reverse(items):\n    return items[::-1]\n"
+    parts = [code[:10], code[10:30], code[30:]]
+    for index in (2, 0, 1):
+        caller.tell("code-submission", submissionId="sub-1", questionId="q-code", language="python", index=index, total=3, chunk=parts[index])
+    began = time.perf_counter()
+    print(f"  code: the agent answered after {await caller.agent_starts(began) - began:.2f}s")
+    await caller.agent_finishes()
+    result = {
+        "version": 1, "evaluationStatus": "completed", "roomName": caller.call["id"], "participantIdentity": "",
+        "questionId": "q-board", "revision": 3, "evaluatedAt": round(time.time() * 1000),
+        "summary": "A load balancer in front of two app servers sharing one database; no cache.",
+    }
+    payload = json.dumps(result)
+    signature = hmac.new(os.environ["LAB_SECRET"].encode(), payload.encode(), hashlib.sha256).hexdigest()
+    for attempt in ("first", "replayed"):
+        caller.tell("whiteboard-evaluation", payload=payload, signature=signature)
+        began = time.perf_counter()
+        await asyncio.sleep(1.5)
+        status = [data["status"] for data in caller.messages if data["type"] == "whiteboard_answer_status"]
+        print(f"  whiteboard ({attempt}): {status[-1] if status else 'no reply'}")
+        if attempt == "first":
+            print(f"  whiteboard: the agent answered after {await caller.agent_starts(began) - began:.2f}s")
+            await caller.agent_finishes()
+    shown = [data["text"] for data in caller.messages if data["type"] == "transcript" and data["role"] == "user"]
+    print(f"RESULT answers shown on the page as captions: {len(shown)} (should be 0)")
+    caller.tell("end-call")
+    await asyncio.wait_for(caller.ended.wait(), 30)
+
+
+async def silence(caller: Caller) -> None:
+    await opening(caller)
+    await caller.agent_finishes()
+    quiet_from = caller.loud_at[-1]
+    nudge = await caller.agent_starts(quiet_from + 1, timeout=90)
+    print(f"  nudged {nudge - quiet_from:.0f}s after the agent last spoke")
+    await caller.agent_finishes()
+    try:
+        await asyncio.wait_for(caller.ended.wait(), 120)
+        print(f"RESULT call ended {time.perf_counter() - quiet_from:.0f}s after the agent's opening ended")
+    except TimeoutError:
+        print("RESULT the call did not end")
+
+
 async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> None:
     await opening(caller)
     await caller.agent_finishes()
@@ -333,10 +385,10 @@ async def over_the_agent(caller: Caller, audio: np.ndarray, must_stop: bool) -> 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", default="http://127.0.0.1:7860")
-    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short", "refresh", "screen"], default="full")
+    parser.add_argument("--scenario", choices=["full", "mhm", "cut", "limit", "pause", "short", "refresh", "screen", "answers", "silence"], default="full")
     parser.add_argument("--turns", choices=["own", "flux"], default="own")
     options = parser.parse_args()
-    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "refresh": LINES[:2], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."], "screen": []}[options.scenario]
+    words = {"full": LINES, "mhm": ["Mm-hmm."], "cut": ["Sorry, wait, can I ask you something about that?"], "limit": [], "refresh": LINES[:2], "pause": [part for pair in PAUSES for part in pair], "short": ["Yes.", "About six months.", "No."], "screen": [], "answers": [], "silence": []}[options.scenario]
     audio = [spoken(line) for line in words]  # before connecting: this blocks
     caller = Caller(options.base)
     await caller.connect(minutes=0.75 if options.scenario == "limit" else 10, turns=options.turns, screen=options.scenario == "screen")
@@ -353,6 +405,10 @@ async def main() -> None:
             await refresh(caller, audio)
         elif options.scenario == "screen":
             await shared_screen(caller)
+        elif options.scenario == "answers":
+            await answers(caller)
+        elif options.scenario == "silence":
+            await silence(caller)
         elif options.scenario in ("pause", "short"):
             await (pauses if options.scenario == "pause" else short_answers)(caller, audio)
         else:

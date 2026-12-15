@@ -37,6 +37,7 @@ ORG = "pipecat-lab"
 
 load_dotenv(AGENT / ".env", override=True)
 SECRET = os.getenv("LAB_SECRET") or secrets.token_hex(24)  # only for this run
+os.environ["WHITEBOARD_EVALUATION_SIGNING_SECRET"] = SECRET  # the simulated caller signs with LAB_SECRET, as the web would
 os.environ.update(COPILOT_SERVICE_SECRET=SECRET, LLM_BASE_URL=f"http://127.0.0.1:{CHAT_PORT}/v1", WEB_URL=f"http://127.0.0.1:{PORT}")
 # Made-up calls stay out of Langfuse. LAB_TRACES_URL sends them to a stand-in instead, to check the traces.
 os.environ.update(
