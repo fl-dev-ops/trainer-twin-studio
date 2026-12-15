@@ -159,3 +159,14 @@ async def test_usage_is_counted_once_per_frame_under_the_names_the_ledger_has():
         ("voxcpm2", "voxcpm2", "tts_seconds"): 0.5,
         ("voxcpm2", "voxcpm2", "tts_characters"): 12.0,
     }
+
+
+def test_word_times_cover_the_sentence_in_order():
+    from calls.voice import estimate_word_times
+
+    times = estimate_word_times("I run our sales team.", start=2.0, duration=1.5)
+    assert [word for word, _, _ in times] == ["I", "run", "our", "sales", "team."]
+    assert times[0][1] == 2.0 and times[-1][2] == 3.5
+    assert all(begin < end for _, begin, end in times)
+    assert all(times[i][2] == times[i + 1][1] for i in range(len(times) - 1))
+    assert estimate_word_times("", 0, 1) == [] and estimate_word_times("Hi.", 0, 0) == []

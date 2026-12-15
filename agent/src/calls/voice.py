@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import AsyncGenerator
 from urllib.parse import urlsplit
 
@@ -16,6 +17,24 @@ SAMPLE_RATE = 48_000
 # A shared sample voice that every environment's TTS service can resolve (web's default voice).
 DEFAULT_FALLBACK_VOICE = "charlotte-sample"
 ATTEMPTS = 3
+REMEMBERED_TURNS = 32
+
+
+def estimate_word_times(text: str, start: float, duration: float) -> list[tuple[str, float, float]]:
+    """The service gives no word times, so share the sentence's audio out by letters.
+
+    With times, Pipecat writes down a sentence word by word as it is heard, and keeps the heard part when the learner
+    interrupts. Without them a cut-off sentence is lost from the transcript and from the brain's memory."""
+    words = text.split()
+    letters = sum(len(word) + 1 for word in words)
+    if not words or duration <= 0:
+        return []
+    times, done = [], 0
+    for word in words:
+        begin = start + duration * done / letters
+        done += len(word) + 1
+        times.append((word, round(begin, 3), round(start + duration * done / letters, 3)))
+    return times
 
 
 class VoxCPM2Voice(TTSService):
@@ -27,12 +46,15 @@ class VoxCPM2Voice(TTSService):
             sample_rate=SAMPLE_RATE,
             push_start_frame=True,
             push_stop_frames=True,
+            push_text_frames=False,  # we give word times instead: see estimate_word_times
             settings=TTSSettings(model="voxcpm2", voice=voice or fallback_voice, language=None),
         )
         self.endpoint = endpoint
         self.fallback_voice = fallback_voice
         self.api_key = api_key
         self._http: aiohttp.ClientSession | None = None
+        # Per reply: when its first audio came, and how many seconds of it have come since.
+        self._replies: dict[str, tuple[float, float]] = {}
 
     def can_generate_metrics(self) -> bool:
         return True
@@ -47,6 +69,16 @@ class VoxCPM2Voice(TTSService):
         if self._http is None or self._http.closed:
             self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60, sock_connect=10))
         return self._http
+
+    def _sentence_starts(self, context_id: str) -> float:
+        """Seconds into the reply: after the sentence before it, or later if its audio came after that one ended."""
+        now = time.monotonic()
+        if context_id not in self._replies:
+            while len(self._replies) >= REMEMBERED_TURNS:
+                self._replies.pop(next(iter(self._replies)))
+            self._replies[context_id] = (now, 0.0)
+        first, heard = self._replies[context_id]
+        return max(heard, now - first)
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -75,6 +107,8 @@ class VoxCPM2Voice(TTSService):
                         break
                     rate = int(response.headers.get("X-Sample-Rate") or SAMPLE_RATE)
                     odd = b""  # chunks can split a 16-bit sample
+                    received = 0
+                    start = 0.0
                     async for chunk in response.content.iter_any():
                         data = odd + chunk
                         whole = len(data) - len(data) % 2
@@ -83,9 +117,14 @@ class VoxCPM2Voice(TTSService):
                             if not spoke:
                                 await self.stop_ttfb_metrics()
                                 await self.start_tts_usage_metrics(text)
+                                start = self._sentence_starts(context_id)
                             spoke = True
+                            received += whole
                             yield TTSAudioRawFrame(data[:whole], rate, 1, context_id=context_id)
                     if spoke:
+                        duration = received / 2 / rate
+                        self._replies[context_id] = (self._replies[context_id][0], start + duration)
+                        await self.add_word_timestamps(estimate_word_times(text, start, duration), context_id)
                         return
             except (aiohttp.ClientError, TimeoutError) as error:
                 problem = f"{type(error).__name__}: {error}"
