@@ -1,8 +1,9 @@
 "use client";
 
+import { RecordingPlayer } from "@/components/sessions/recording-player";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, Loader2, Play } from "lucide-react";
-import { RECORDING_ID, SeekButton } from "@/components/sessions/seek-button";
+import { SeekButton } from "@/components/sessions/seek-button";
 import { SessionTime } from "@/components/sessions/session-time";
 import { PageContainer } from "@/components/page-container";
 import { UserAvatar } from "@/components/user-avatar";
@@ -49,7 +50,8 @@ const chip = "rounded-full bg-muted px-3.5 py-1 text-sm font-medium text-muted-f
 
 /** Session detail (V2 prototype), loaded by lib/pages/sessions.ts: who/when + recording, the AI evaluation, then the transcript. */
 export function SessionDetail({ data: row }: { data: SessionDetailData }) {
-  const { learner, trainer, scenario, hasVideo, minutes, report, reportState, transcript } = row;
+  const { learner, trainer, scenario, hasVideo, hasAudio, minutes, report, reportState, transcript } = row;
+  const hasRecording = hasVideo || hasAudio;
   const status = STATUS_LABEL[row.status];
 
   return (
@@ -77,14 +79,12 @@ export function SessionDetail({ data: row }: { data: SessionDetailData }) {
             {status ? ` · ${status}` : ""}
           </p>
         </div>
-        {hasVideo ? (
+        {hasRecording ? (
           <figure className="flex shrink-0 flex-col gap-1.5">
-            <video
-              id={RECORDING_ID}
-              controls
-              preload="metadata"
-              playsInline
-              src={`/api/sessions/${row.id}/video`}
+            <RecordingPlayer
+              sessionId={row.id}
+              hasVideo={hasVideo}
+              hasAudio={hasAudio}
               className="aspect-video w-full rounded-xl bg-muted object-contain sm:w-[240px]"
             />
             <figcaption className="text-xs text-muted-foreground">Recording{minutes ? ` · ${minutes} min` : ""}</figcaption>
@@ -127,7 +127,7 @@ export function SessionDetail({ data: row }: { data: SessionDetailData }) {
                       <span className="flex items-center gap-2">
                         {at !== null ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-xs">
-                            {hasVideo ? <Play className="size-3" aria-hidden /> : null}
+                            {hasRecording ? <Play className="size-3" aria-hidden /> : null}
                             {minutesSeconds(at)}
                           </span>
                         ) : null}
@@ -139,7 +139,7 @@ export function SessionDetail({ data: row }: { data: SessionDetailData }) {
                   );
                   return (
                     <li key={moment.id ?? moment.number} className="py-3 first:pt-0 last:pb-0">
-                      {hasVideo && at !== null ? (
+                      {hasRecording && at !== null ? (
                         <SeekButton
                           seconds={at}
                           className="-mx-2 flex w-[calc(100%+1.1rem)] flex-col gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted/50"

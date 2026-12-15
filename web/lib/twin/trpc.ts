@@ -445,7 +445,7 @@ const sessionsRouter = t.router({
   get: studioProcedure.input(z.object({ id: z.string().min(1).max(100) })).query(async ({ ctx, input }) => {
     const row = await db.interviewSession.findFirst({
       where: { ...learnerSessions(ctx.user.orgId), id: input.id },
-      select: { ...sessionRowSelect, feedbackNote: true, report: true, evidence: true },
+      select: { ...sessionRowSelect, feedbackNote: true, report: true, evidence: true, s3AudioKey: true },
     });
     if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
     return {
@@ -456,6 +456,7 @@ const sessionsRouter = t.router({
       unanswered: isTwinReport(row.report) ? row.report.unanswered ?? [] : [],
       reportState: reportState(row),
       hasVideo: typeof asRecord(row.evidence).videoS3Key === "string",
+      hasAudio: Boolean(row.s3AudioKey),
       turns: await withTurnAttachments(ctx.user.orgId, transcriptTurns(row.transcript)),
     };
   }),

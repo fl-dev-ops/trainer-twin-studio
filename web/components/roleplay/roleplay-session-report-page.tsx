@@ -1,5 +1,6 @@
 "use client";
 
+import { RecordingPlayer } from "@/components/sessions/recording-player";
 import Link from "next/link";
 import { useEffect, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -92,12 +93,12 @@ export function RoleplaySessionReportPage({ session, backHref }: { session: Sess
                 {report.score} / 100 · {report.score >= 70 ? "Pass" : "Not yet"}
               </span>
             ) : null}
-            {session.hasVideo ? (
+            {session.hasVideo || session.hasAudio ? (
               <div className="flex w-full flex-col gap-1.5 sm:w-60">
-                <video
-                  src={`/api/sessions/${encodeURIComponent(session.id)}/video`}
-                  controls
-                  preload="metadata"
+                <RecordingPlayer
+                  sessionId={session.id}
+                  hasVideo={session.hasVideo}
+                  hasAudio={session.hasAudio}
                   className="aspect-video w-full rounded-tt-md bg-(--sidebar) object-cover"
                 />
                 <span className="text-overline text-center text-muted-foreground sm:text-left">

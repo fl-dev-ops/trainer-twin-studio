@@ -84,6 +84,7 @@ export async function loadSessionDetail(orgId: string, id: string) {
       anonymousName: true,
       evidence: true,
       videoEgressId: true,
+      s3AudioKey: true,
       report: true,
       reportStatus: true,
       personaSlug: true,
@@ -107,6 +108,7 @@ export async function loadSessionDetail(orgId: string, id: string) {
     scenario: row.agent.name || row.agentSlug,
     at: row.startedAt ?? row.createdAt,
     hasVideo: Boolean(row.videoEgressId || evidence.videoS3Key || evidence.videoUrl),
+    hasAudio: Boolean(row.s3AudioKey),
     minutes:
       row.startedAt && row.endedAt ? Math.max(1, Math.round((row.endedAt.getTime() - row.startedAt.getTime()) / 60_000)) : null,
     report,

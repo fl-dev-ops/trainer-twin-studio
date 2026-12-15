@@ -587,7 +587,7 @@ const builderRouter = t.router({
 
 /** The one-session read's select: list fields plus persona, transcript, snapshot and recording. */
 const sessionGetSelect = {
-  ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, evidence: true, videoEgressId: true,
+  ...sessionSelect, personaSlug: true, transcript: true, compiledSnapshot: true, skillPinsVersion: true, evidence: true, videoEgressId: true, s3AudioKey: true,
   agent: { select: { id: true, slug: true, version: true, primarySkillId: true, name: true, data: true, persona: { select: personaSelect } } },
 } as const;
 type SessionGetRow = Prisma.InterviewSessionGetPayload<{ select: typeof sessionGetSelect }>;
@@ -608,6 +608,7 @@ async function roleplaySessionPayload(row: SessionGetRow, orgId: string) {
   return {
     ...sessionItem(row),
     hasVideo: Boolean(row.videoEgressId || evidence.videoS3Key || evidence.videoUrl),
+    hasAudio: Boolean(row.s3AudioKey),
     client: clientOf(savedPersona ? { ...played, data: savedPersona as Prisma.JsonValue } : played),
     report: roleplayReport(row.report),
     turns: transcriptTurns(row.transcript).map((turn) => ({ who: turn.who === "learner" ? ("learner" as const) : ("client" as const), text: turn.text })),

@@ -1,5 +1,6 @@
 "use client";
 
+import { RecordingPlayer } from "@/components/sessions/recording-player";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { SessionTime } from "@/components/sessions/session-time";
@@ -49,12 +50,12 @@ export function TwinSessionDetailPage({ session }: { session: SessionDetail }) {
           </div>
 
           {/* Recording */}
-          {session.hasVideo ? (
+          {session.hasVideo || session.hasAudio ? (
             <div className="flex flex-col gap-1.5 shrink-0 sm:w-60">
-              <video
-                src={`/api/sessions/${encodeURIComponent(session.id)}/video`}
-                controls
-                preload="metadata"
+              <RecordingPlayer
+                sessionId={session.id}
+                hasVideo={session.hasVideo}
+                hasAudio={session.hasAudio}
                 className="w-full aspect-video rounded-tt-md bg-(--sidebar) object-cover"
               />
               <span className="text-overline text-muted-foreground text-center sm:text-left">
