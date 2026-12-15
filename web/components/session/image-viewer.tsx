@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { useWorkspaceHandlers } from "@/lib/livekit-workspaces";
+import { useWorkspaceHandlers } from "@/lib/workspaces";
 import { ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 

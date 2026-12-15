@@ -307,7 +307,7 @@ export async function activateSession(input: {
   }
   // Calibrating a role play or another agent (rule 12).
   if (input.calibrate && !twin) throw refusals.notFound();
-  // All twin sessions go through LiveKit (also enforced by a DB trigger); the agent cuts metered calls at the deadline.
+  // All twin sessions are voice calls (also enforced by a DB trigger); the agent cuts metered calls at the deadline.
   // Except a visit to a cards calibration, which asks the twin in chat (rule 6).
   if (twin && mode !== "voice" && !(input.calibrate && input.calibrationRunId && mode === "chat")) throw practiceRefusals.voiceOnly();
   let existing = await db.interviewSession.findUnique({ where: { activationKey } });

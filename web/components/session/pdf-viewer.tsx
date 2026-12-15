@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { FileUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PDFViewer, type PDFViewerHandle } from "@/components/extend/pdf-viewer";
-import { useWorkspaceHandlers } from "@/lib/livekit-workspaces";
+import { useWorkspaceHandlers } from "@/lib/workspaces";
 
 export function PdfViewerSurface({
   sourceUrl,

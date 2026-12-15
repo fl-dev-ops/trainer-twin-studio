@@ -1,6 +1,5 @@
 import { devices, expect, test } from "@playwright/test";
-import { RoomServiceClient } from "livekit-server-sdk";
-import { e2eUrl, localLiveKit, localVoice } from "./env";
+import { e2eUrl, localAgent, localVoice } from "./env";
 import { as, seed } from "./seed-data";
 
 const mobile = { ...devices["Pixel 7"], ...as("recipient") };
@@ -53,7 +52,7 @@ test("a trainer assigns practice and only the intended learner can open it on mo
 });
 
 test("a learner with blocked devices can continue and retry after getting back online", async ({ browser }) => {
-  const { org, codes, learner } = seed();
+  const { org, codes } = seed();
   const page = await browser.newPage({ ...mobile, ...as("learner") });
   try {
     const cdp = await page.context().newCDPSession(page);
@@ -81,9 +80,8 @@ test("a learner with blocked devices can continue and retry after getting back o
     }
 
     expect(response.ok(), await response.text()).toBe(true);
-    const { room } = await response.json() as { room: string };
-    const rooms = new RoomServiceClient(localLiveKit.url, localLiveKit.key, localLiveKit.secret);
-    await expect.poll(async () => (await rooms.listParticipants(room)).map((p) => p.identity)).toContain(`user-${learner.id}`);
+    // The agent server took the call.
+    await expect.poll(async () => ((await (await fetch(`${localAgent}/health`)).json()) as { calls: number }).calls).toBeGreaterThan(0);
     await expect(page.getByRole("button", { name: "Unmute microphone" })).toBeVisible();
     const end = page.getByRole("button", { name: "End session", exact: true });
     await end.tap();

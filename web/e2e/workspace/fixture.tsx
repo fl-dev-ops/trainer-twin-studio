@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { loader } from "@monaco-editor/react";
-import { LiveKitWorkspaceProvider } from "@/lib/livekit-workspaces";
+import { WorkspaceProvider } from "@/lib/workspaces";
 import type { AgentSurface } from "@/lib/agent-surface-events";
 import { CodeEditor } from "@/components/session/code-editor";
 import { Whiteboard } from "@/components/session/whiteboard";
@@ -31,7 +31,7 @@ function Fixture() {
     setSurface(next);
     if (next?.tool === "pdf" && next.exactHighlight) return new Promise<{ status: string }>((resolve) => { pending.current = resolve; });
   };
-  return <LiveKitWorkspaceProvider sessionId={query.get("session")!} runtimeToken={query.get("token")!} active={active}
+  return <WorkspaceProvider sessionId={query.get("session")!} runtimeToken={query.get("token")!} active={active}
     onSurface={open} onEndSession={() => setEnded(true)}>
     <output data-testid="surface">{surface?.tool ?? "none"}</output>
     <output data-testid="ended">{String(ended)}</output>
@@ -49,6 +49,6 @@ function Fixture() {
       {surface?.tool === "image" && <ImageViewerSurface sourceUrl={surface.sourceUrl} />}
       {surface?.tool === "presentation" && <PresentationViewer sourceUrl={surface.sourceUrl} initialSlideNumber={surface.slideNumber} />}
     </main>
-  </LiveKitWorkspaceProvider>;
+  </WorkspaceProvider>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

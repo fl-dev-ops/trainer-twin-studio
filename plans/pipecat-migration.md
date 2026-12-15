@@ -153,6 +153,30 @@ Learned:
 
 **Done when:** all three screens complete a call and `livekit` is gone from both `package.json` files.
 
+**Progress (2026-12-15).** LiveKit is gone from `web/` and `widgets/` (code and `package.json`).
+
+- Server: `lib/voice.ts` reserves the call on the agent server (`VOICE_AGENT_URL`) and ends it on the server that has it
+  (`voiceHost`, migration `20261215120000_voice_host`). The browser gets `participantToken` (the call token), `voiceUrl`
+  (its offer address, `VOICE_AGENT_PUBLIC_URL`) and `iceServers` (`VOICE_ICE_SERVERS`, default a public STUN server).
+  Whiteboard upload and evaluation check the call token against its hash (`voiceTokenHash`) and sign the identity the
+  agent knows; `WHITEBOARD_EVALUATION_SIGNING_SECRET` is required. The webhook keeps only audio keys under the call's org.
+- Client: `lib/voice-client.ts` is Pipecat's client over SmallWebRTC with our own mic/camera/screen manager (Daily's
+  library is aliased to `lib/daily-stub.ts` in Next and the widget build), a ping before each message, captions from
+  Pipecat's spoken progress, and `reconnecting` while the transport rejoins after a network drop. `lib/voice-call-react.tsx`
+  has the hooks that replaced LiveKit's. The learner session, calibration/twin call and widget all use it. The intro
+  video's sound goes into the call in the mic's place until the mic is on, so the recording has it.
+- Agent: the call routes answer CORS for `CALL_ORIGINS` (default the WEB_URL's origin).
+- Sizes: the widget bundle went from 817 KB to 423 KB.
+- Checked in Chrome against the real agent (lab, fake mic from a recorded voice): connect 2.3 s, agent voice, states,
+  word-by-word captions, per-turn transcript, the learner heard and transcribed, typed message, `session-ended` with its
+  status; camera 1280x720 and a whole screen 1920x1080 reach the call; a second tab takes the call over
+  (`session-moved`) and ends it. Widget browser tests 19/19; web unit 1407 pass (3 old failures: an assignment list and
+  two needing copilot/ packages); the whole browser suite has 9 failures, none from this (missing local S3/TTS stand-ins,
+  "role play has no characters" seed data, a countdown v2 turned off on 2026-11-26).
+- The lab's brain currently fails: `chat/.env.local`'s AI Gateway key is rejected (to renew; not a Pipecat issue).
+- Left: an audio player on session pages for `s3AudioKey`; a full call from the web app's own pages (needs the web, its
+  database and `chat/` running together); `livekit*` names in old migrations and columns stay for older sessions.
+
 ## Phase 3: `chat/`
 
 Expected: **no behaviour change.** I ran Pipecat's LLM service against a stand-in brain. It sent `session-start` and our

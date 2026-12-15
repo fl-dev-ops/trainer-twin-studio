@@ -7,6 +7,34 @@ export function nextLevel(previous: number, volume: number, gate: number) {
 
 type Voice = { volume: () => number; color: string; gate: number };
 
+/**
+ * How loud an audio track is, 0..1, read on demand: the root mean square of its spectrum (the measure the gates above
+ * were set with). A disabled track (a muted mic) reads 0. `stop` frees the audio context.
+ */
+export function trackLevel(track: MediaStreamTrack) {
+  const context = new AudioContext();
+  const source = context.createMediaStreamSource(new MediaStream([track]));
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.8;
+  source.connect(analyser);
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  return {
+    context,
+    volume() {
+      if (!track.enabled || track.readyState === "ended") return 0;
+      analyser.getByteFrequencyData(data);
+      let sum = 0;
+      for (const amplitude of data) sum += (amplitude / 255) ** 2;
+      return Math.sqrt(sum / data.length);
+    },
+    stop() {
+      source.disconnect();
+      void context.close().catch(() => {});
+    },
+  };
+}
+
 export function drawCallWaves(canvas: HTMLCanvasElement, voices: Voice[], onSpeaking?: (speaking: boolean) => void) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return () => {};

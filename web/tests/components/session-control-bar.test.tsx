@@ -1,10 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
-mock.module("@livekit/components-react", () => ({
-  useStartAudio: () => ({ mergedProps: {}, canPlayAudio: false }),
-  useTrackToggle: () => ({ buttonProps: {}, enabled: false, pending: false }),
-  useVoiceAssistant: () => ({ state: "listening" }),
+mock.module("@/lib/voice-call-react", () => ({
+  useCallState: () => ({ agent: "listening", micOn: false, cameraOn: false, audioBlocked: true }),
 }));
 
 const { SessionControlBar } = await import("@/components/session/session-control-bar");

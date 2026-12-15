@@ -1,4 +1,4 @@
-import { createAudioAnalyser, Room, RoomEvent, Track, type Participant, type RemoteAudioTrack, type RemoteTrack, type TranscriptionSegment } from "livekit-client";
+import { callEnding, VoiceCall } from "../../web/lib/voice-client";
 import { createElement, createRef, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -6,7 +6,7 @@ import type { Caption, WidgetPhase } from "./widget-call";
 import { WidgetView, type AgentState, type WidgetRefs } from "./widget-view";
 import "./widget.css";
 import { isHostMessage, MAX_WIDGET_HEIGHT, MIN_WIDGET_HEIGHT } from "./protocol";
-import { drawCallWaves, MIC_NOISE_GATE } from "../../shared/call-waves";
+import { drawCallWaves, MIC_NOISE_GATE, trackLevel } from "../../shared/call-waves";
 
 type Config = {
   mode: "floating";
@@ -18,7 +18,6 @@ type Config = {
   welcome: string;
   accentColor: string;
   maxSeconds: number;
-  livekitUrl: string;
 };
 type EndCapability = { id: string; embedToken: string };
 type Session = EndCapability & { secondsLeft: number; endsAt?: number; serverTime?: number };
@@ -51,15 +50,14 @@ export function parseConfig(value: unknown): Config {
     throw new Error("This voice widget is not configured correctly.");
   }
   const origin = urlWithProtocol(value.parentOrigin, ["https:", "http:"]);
-  const livekitUrl = urlWithProtocol(value.livekitUrl, ["wss:", "ws:"]);
-  if (!origin || new URL(origin).origin !== value.parentOrigin || !livekitUrl) {
+  if (!origin || new URL(origin).origin !== value.parentOrigin) {
     throw new Error("This voice widget has an invalid connection configuration.");
   }
   return {
     mode: "floating",
     agentId: value.agentId, parentOrigin: new URL(origin).origin, name: value.name,
     trainerName: value.trainerName, welcome: value.welcome, accentColor: value.accentColor,
-    photoUrl: urlWithProtocol(value.photoUrl, ["https:", "http:"]), maxSeconds: value.maxSeconds, livekitUrl,
+    photoUrl: urlWithProtocol(value.photoUrl, ["https:", "http:"]), maxSeconds: value.maxSeconds,
   };
 }
 
@@ -71,8 +69,18 @@ export function visitorName(value: string): string {
   return name;
 }
 
-export function parseSession(value: unknown): { session: Session; participantToken: string } {
-  if (!record(value) || !record(value.session) || !bounded(value.session.id, 128)
+/** The ICE servers a session start gives, kept only when each is well formed. */
+function iceServers(value: unknown): RTCIceServer[] {
+  if (!Array.isArray(value) || value.length > 8) return [];
+  return value.filter((item): item is RTCIceServer => record(item)
+    && (typeof item.urls === "string" || (Array.isArray(item.urls) && item.urls.every((url) => typeof url === "string")))
+    && (item.username === undefined || typeof item.username === "string")
+    && (item.credential === undefined || typeof item.credential === "string"));
+}
+
+export function parseSession(value: unknown): { session: Session; participantToken: string; voiceUrl: string; iceServers: RTCIceServer[] } {
+  const voiceUrl = record(value) ? urlWithProtocol(value.voiceUrl, ["https:", "http:"]) : null;
+  if (!record(value) || !record(value.session) || !bounded(value.session.id, 128) || !voiceUrl
     || !bounded(value.session.embedToken, 8192) || !bounded(value.participantToken, 16384)
     || typeof value.session.secondsLeft !== "number" || !Number.isFinite(value.session.secondsLeft)
     || value.session.secondsLeft <= 0 || value.session.secondsLeft > 3600
@@ -85,6 +93,8 @@ export function parseSession(value: unknown): { session: Session; participantTok
       ...(typeof value.session.endsAt === "number" ? { endsAt: value.session.endsAt } : {}),
       ...(typeof value.session.serverTime === "number" ? { serverTime: value.session.serverTime } : {}) },
     participantToken: value.participantToken,
+    voiceUrl,
+    iceServers: iceServers(value.iceServers),
   };
 }
 
@@ -144,7 +154,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
   let starting = false;
   let finishing = false;
   let generation = 0;
-  let room: Room | null = null;
+  let room: VoiceCall | null = null;
   let session: EndCapability | null = null;
   let bootstrapAbort: AbortController | null = null;
   let deadline = 0;
@@ -172,7 +182,6 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
   const nameKey = `trainertwin-widget:name:${scope}`;
   const limitKey = `trainertwin-widget:limit:${scope}`;
   const captions = new Map<string, Caption>();
-  const attachedTracks = new Set<RemoteTrack>();
 
   const post = (type: "ready" | "status", active?: boolean) => {
     if (window.parent !== window) {
@@ -211,38 +220,32 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     window.parent.postMessage({ source: "trainertwin-widget", version: 1, type: "resize", height }, config.parentOrigin);
   }
   const sizeObserver = new ResizeObserver(reportSize);
-  const audioContainer = document.getElementById("trainertwin-audio") ?? document.createElement("div");
-  audioContainer.hidden = true;
-  const ownsAudioContainer = !audioContainer.isConnected;
-  if (ownsAudioContainer) root.after(audioContainer);
   let stopWaves: (() => void) | undefined;
   function updateWaves() {
     stopWaves?.();
     stopWaves = undefined;
     const waves = elements.waves.current;
     if (!room || !waves || phase !== "live") return;
-    const tracks = [
-      [...attachedTracks].find((track): track is RemoteAudioTrack => track.kind === Track.Kind.Audio),
-      room.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack,
-    ];
-    const analysers = tracks.map((track) => track ? createAudioAnalyser(track) : undefined);
+    const { agentTrack, micTrack } = room.getSnapshot();
+    const tracks = [agentTrack, micTrack];
+    const analysers = tracks.map((track) => track ? trackLevel(track) : undefined);
     let observing = true;
     for (const analyser of analysers) {
-      if (analyser?.analyser.context instanceof AudioContext && analyser.analyser.context.state === "suspended") {
-        void analyser.analyser.context.resume().catch((failure: unknown) => {
+      if (analyser?.context.state === "suspended") {
+        void analyser.context.resume().catch((failure: unknown) => {
           if (observing) showError(mediaError(failure));
         });
       }
     }
-    const stop = drawCallWaves(waves, tracks.map((track, index) => ({
+    const stop = drawCallWaves(waves, tracks.map((_track, index) => ({
       color: index === 0 ? "#16a34a" : "#ff5a00",
       gate: index === 0 ? 0.02 : MIC_NOISE_GATE,
-      volume: () => track?.isMuted ? 0 : (analysers[index]?.calculateVolume() ?? 0),
+      volume: () => analysers[index]?.volume() ?? 0,
     })));
     stopWaves = () => {
       observing = false;
       stop();
-      for (const analyser of analysers) void analyser?.cleanup();
+      for (const analyser of analysers) analyser?.stop();
     };
   }
 
@@ -370,7 +373,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
         elements, phase, agentState, trainer: config.trainerName, photoUrl: config.photoUrl,
         seconds, muted, reconnecting, mutePending, finishMessage, hasName: !!savedName,
         captions: [...captions.values()], canStart: initialized && !starting && !finishing,
-        playbackBlocked: phase === "live" && room?.canPlaybackAudio === false,
+        playbackBlocked: phase === "live" && room?.getSnapshot().audioBlocked === true,
         onRetry: retry, onChangeName: changeName, onMute: toggleMute, onEnd: endCall,
       },
       onCommit, onDismiss: dismiss, onOpen: openIntro, onStart: beginCall, onNameInput: nameInput, onUnlockAudio: unlockAudio,
@@ -459,15 +462,10 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     }
   }
 
-  async function disconnect(closing: Room) {
+  async function disconnect(closing: VoiceCall) {
     stopWaves?.();
     stopWaves = undefined;
-    closing.removeAllListeners();
-    for (const track of attachedTracks) {
-      for (const attached of track.detach()) attached.remove();
-    }
-    attachedTracks.clear();
-    audioContainer.replaceChildren();
+    closing.setHandlers({});
     await closing.disconnect();
   }
 
@@ -525,60 +523,52 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     captions.set(id, { id, text: value.slice(0, 8000), final, visitor });
   }
 
-  function bindRoom(current: Room) {
-    current.on(RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind !== Track.Kind.Audio || current !== room || destroyed) return;
-      attachedTracks.add(track);
-      const audio = track.attach();
-      audioContainer.append(audio);
-      updateWaves();
-    });
-    current.on(RoomEvent.TrackUnsubscribed, (track) => {
-      for (const audio of track.detach()) audio.remove();
-      attachedTracks.delete(track);
-      updateWaves();
-    });
-    current.on(RoomEvent.LocalTrackPublished, updateWaves);
-    current.on(RoomEvent.LocalTrackUnpublished, updateWaves);
-    current.on(RoomEvent.TranscriptionReceived, (segments: TranscriptionSegment[], participant?: Participant) => {
-      if (current !== room || destroyed) return;
-      for (const segment of segments) {
-        if (!segment.text.trim()) continue;
-        setCaption(`${participant?.identity ?? "agent"}:${segment.id}`, segment.text, segment.final,
-          participant?.identity === current.localParticipant.identity);
-      }
+  /** The call's events, for as long as it is this widget's call. */
+  function bindCall(current: VoiceCall) {
+    let reply = 0;
+    let lastTracks: unknown[] = [];
+    const trimCaptions = () => {
       while (captions.size > 120) {
         const oldest = captions.entries().next().value;
         if (!oldest) break;
         captions.delete(oldest[0]);
       }
-      render();
-    });
-    const updateAgent = (attributes: Record<string, string>, participant: Participant) => {
-      if (participant.identity === current.localParticipant.identity || current !== room) return;
-      const state = attributes["lk.agent.state"];
-      if (state === "listening" || state === "thinking" || state === "speaking") {
-        agentState = state;
-        render();
-      }
     };
-    current.on(RoomEvent.ParticipantAttributesChanged, updateAgent);
-    current.on(RoomEvent.ParticipantConnected, (participant) => updateAgent(participant.attributes, participant));
-    current.on(RoomEvent.AudioPlaybackStatusChanged, () => render());
-    current.on(RoomEvent.Reconnecting, () => {
-      if (room === current) { reconnecting = true; render(); }
+    current.setHandlers({
+      onMessage: (data) => {
+        if (current !== room || destroyed) return;
+        if (callEnding(data) && callEnding(data) !== "moved") { void finish(); return; }
+        if (data.type !== "transcript" || typeof data.text !== "string" || !data.text.trim()) return;
+        // One line per turn, once said: the agent's replaces its live caption.
+        const visitor = data.role === "user";
+        if (visitor) setCaption(`visitor:${captions.size}:${Date.now()}`, data.text, true, true);
+        else setCaption(`agent:${reply}`, data.text, true, false);
+        trimCaptions();
+        render();
+      },
+      onAgentWords: (text, newReply) => {
+        if (current !== room || destroyed) return;
+        if (newReply) reply++;
+        setCaption(`agent:${reply}`, text, false, false);
+        trimCaptions();
+        render();
+      },
+      onDisconnected: () => {
+        if (current === room && !destroyed) void finish(false, connected ? undefined : callStartError(undefined));
+      },
     });
-    current.on(RoomEvent.Reconnected, () => {
-      if (room === current) { reconnecting = false; render(); }
-    });
-    current.on(RoomEvent.Disconnected, () => {
-      if (room === current && !destroyed) void finish(false, connected ? undefined : callStartError(undefined));
-    });
-    current.on(RoomEvent.DataReceived, (payload) => {
-      if (payload.byteLength > 4096) return;
-      let data: unknown;
-      try { data = JSON.parse(new TextDecoder().decode(payload)); } catch { return; }
-      if (record(data) && data.type === "session-ended") void finish();
+    current.subscribe(() => {
+      if (current !== room || destroyed) return;
+      const snapshot = current.getSnapshot();
+      const state = snapshot.agent === "connecting" ? "listening" : snapshot.agent;
+      const tracks = [snapshot.agentTrack, snapshot.micTrack];
+      if (tracks.some((track, index) => track !== lastTracks[index])) {
+        lastTracks = tracks;
+        updateWaves();
+      }
+      agentState = state;
+      reconnecting = snapshot.reconnecting;
+      render();
     });
   }
 
@@ -620,15 +610,11 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     post("status", true);
     render();
     try {
-      const current = new Room({
-        audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const current = new VoiceCall();
       room = current;
-      bindRoom(current);
-      await current.startAudio().catch((failure: unknown) => {
-        if (!(failure instanceof DOMException) || failure.name !== "NotAllowedError") throw failure;
-      });
-      if (cancelled()) return;
+      bindCall(current);
+      // From the click: Safari plays the agent's audio only on an element first played from a gesture.
+      void current.resumeAudio();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       for (const track of stream.getTracks()) track.stop();
       if (cancelled()) return;
@@ -679,13 +665,9 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
       timer = setInterval(tick, 250);
       tick();
       if (cancelled()) return;
-      await current.connect(config.livekitUrl, launch.participantToken);
+      await current.connect({ voiceUrl: launch.voiceUrl, participantToken: launch.participantToken, iceServers: launch.iceServers });
       if (cancelled()) { await disconnect(current); return; }
-      for (const participant of current.remoteParticipants.values()) {
-        const state = participant.attributes["lk.agent.state"];
-        if (state === "listening" || state === "thinking" || state === "speaking") agentState = state;
-      }
-      await current.localParticipant.setMicrophoneEnabled(true);
+      await current.setMic(true);
       if (cancelled()) { await disconnect(current); return; }
       phase = "live";
       connected = true;
@@ -748,9 +730,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     resetToIntro();
   }
   function unlockAudio() {
-    if (phase === "live" && room?.canPlaybackAudio === false) {
-      void room.startAudio().catch((failure: unknown) => showError(mediaError(failure)));
-    }
+    if (phase === "live" && room?.getSnapshot().audioBlocked) void room.resumeAudio();
   }
   function nameInput() {
     if (!nameInvalid) return;
@@ -770,7 +750,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     if (!current || phase !== "live" || mutePending) return;
     mutePending = true;
     render();
-    void current.localParticipant.setMicrophoneEnabled(muted).then(() => {
+    void current.setMic(muted).then(() => {
       if (room === current) muted = !muted;
     }).catch((failure: unknown) => showError(mediaError(failure))).finally(() => {
       mutePending = false;
@@ -789,7 +769,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     document.removeEventListener("visibilitychange", visibility);
     stopWaves?.();
     stopWaves = undefined;
-    void finish(true).finally(() => { if (ownsAudioContainer) audioContainer.remove(); });
+    void finish(true);
     view.unmount();
   }
   function receive(event: MessageEvent<unknown>) {

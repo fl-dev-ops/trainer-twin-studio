@@ -8,10 +8,15 @@ const result = await Bun.build({
   format: "iife",
   define: { "process.env.NODE_ENV": '"production"' },
   plugins: [{
-    name: "external-livekit-boundary",
+    // The call itself is faked (no agent server): the test drives it through window.__widgetRoom.
+    name: "fake-call-boundary",
     setup(builder) {
-      builder.onResolve({ filter: /^livekit-client$/ }, () => ({
-        path: resolve(import.meta.dir, "../../web/e2e/widget-fixtures/fake-livekit.ts"),
+      const fixtures = resolve(import.meta.dir, "../../web/e2e/widget-fixtures");
+      builder.onResolve({ filter: /web\/lib\/voice-client$/ }, (args) => args.importer.startsWith(fixtures) ? undefined : ({
+        path: resolve(fixtures, "fake-voice-call.ts"),
+      }));
+      builder.onResolve({ filter: /shared\/call-waves$/ }, (args) => args.importer.startsWith(fixtures) ? undefined : ({
+        path: resolve(fixtures, "fake-call-waves.ts"),
       }));
     },
   }],

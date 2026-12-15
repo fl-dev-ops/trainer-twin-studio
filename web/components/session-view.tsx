@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -10,22 +10,8 @@ import { type AgentContextUpload, BEFORE_UPLOAD_ACCEPT, beforeUploadProblem, DUR
 import { AttachTray, useStagedAttachments } from "@/components/session/attach-tray";
 import { useEndCallOnLeave, useLeaveWarning } from "@/components/session/call-exit";
 import { uploadFile } from "@/lib/upload-client";
-import "@livekit/components-styles";
-import {
-  RoomAudioRenderer,
-  RoomContext,
-  useConnectionState,
-} from "@livekit/components-react";
-import {
-  ParticipantKind,
-  Room,
-  RoomEvent,
-  Track,
-  type RemoteParticipant,
-  type TranscriptionSegment,
-  DisconnectReason,
-  ConnectionState,
-} from "livekit-client";
+import { useCallState, useNewVoiceCall, VoiceCallProvider } from "@/lib/voice-call-react";
+import { callEnding, type CallHandlers, type VoiceCall } from "@/lib/voice-client";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -57,7 +43,7 @@ import { PresentationViewer } from "@/components/session/presentation-viewer";
 import { PreJoin, type PreJoinMediaSettings } from "@/components/session/prejoin";
 import { PdfViewerSurface } from "@/components/session/pdf-viewer";
 import { ImageViewerSurface } from "@/components/session/image-viewer";
-import { LiveKitWorkspaceProvider, requestAgentExit } from "@/lib/livekit-workspaces";
+import { WorkspaceProvider, requestAgentExit } from "@/lib/workspaces";
 import { downloadIntroVideo } from "@/lib/intro-video-cache";
 import type { AgentSurface } from "@/lib/agent-surface-events";
 import type { Entry } from "@/lib/session-transcript";
@@ -72,24 +58,18 @@ type WhiteboardAcknowledgement = { accepted: boolean; message?: string };
 
 const SURFACE_STATE_PUBLISH_INTERVAL_MS = 5_000;
 
-function screenShareSurface(room: Room) {
-  const publication = [...room.localParticipant.videoTrackPublications.values()]
-    .find((track) => track.source === Track.Source.ScreenShare);
-  return publication?.track?.mediaStreamTrack.getSettings().displaySurface;
-}
-
-async function enableWholeScreenShare(room: Room) {
-  await room.localParticipant.setScreenShareEnabled(true);
-  const surface = screenShareSurface(room);
+async function enableWholeScreenShare(call: VoiceCall) {
+  const surface = await call.shareScreen();
   if (surface === "monitor") return;
-  await room.localParticipant.setScreenShareEnabled(false);
+  await call.stopScreenShare();
   throw new Error(surface
     ? "Select Entire Screen, not a browser tab or window."
     : "This browser could not verify an entire-screen share.");
 }
 
 type SessionConnection = {
-  url: string;
+  voiceUrl: string;
+  iceServers: RTCIceServer[];
   token: string;
   roomName: string;
   sessionId: string;
@@ -153,26 +133,19 @@ export function SessionView({
   autoStart = false,
   minutesLeft = null,
 }: Props) {
-  // One stable Room instance for the whole mount
-  const room = useMemo(
-    () =>
-      new Room({
-        adaptiveStream: true,
-        // Leaving the page is handled by useEndCallOnLeave, after the "Leave site?" prompt; the room's default
-        // disconnected on beforeunload, so Cancel kept the page but lost the call.
-        disconnectOnPageLeave: false,
-        audioCaptureDefaults: {
-          autoGainControl: true,
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-      }),
-    [],
-  );
+  // One call for the whole mount (lib/voice-client.ts). Its events go to whatever callEvents holds now: they are set
+  // with the connection below. Leaving the page is handled by useEndCallOnLeave, after the "Leave site?" prompt.
+  const callEvents = useRef<CallHandlers>({});
+  const room = useNewVoiceCall({
+    onMessage: (message) => callEvents.current.onMessage?.(message),
+    onAgentWords: (text, newReply) => callEvents.current.onAgentWords?.(text, newReply),
+    onUserSpeaking: () => callEvents.current.onUserSpeaking?.(),
+    onDisconnected: () => callEvents.current.onDisconnected?.(),
+  });
   useEndCallOnLeave(room);
 
-  const roomState = useConnectionState(room);
-  const workspaceConnected = roomState === ConnectionState.Connected;
+  const callState = useCallState(room);
+  const workspaceConnected = callState.state === "connected";
   const [agent, setAgent] = useState(initialAgent ?? agents[0] ?? "");
   const persona = agentPersonas[agent] ?? personas[0] ?? "";
   // Trying a role play with several personas: the one chosen to answer ("" = random), per role play.
@@ -199,7 +172,7 @@ export function SessionView({
   });
   const [connection, setConnection] = useState<SessionConnection | null>(null);
   const [connected, setConnected] = useState(false);
-  /** The agent participant's room name, set when they join and updated if they rename. Absent until they are in the room. */
+  /** "" once the agent has answered (the persona's name comes with the session); null until then. */
   const [agentRoomName, setAgentRoomName] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [saveFailed, setSaveFailed] = useState(false);
@@ -213,7 +186,6 @@ export function SessionView({
   const [coverage, setCoverage] = useState<Coverage>({});
   const [surface, setSurface] = useState<AgentSurface>(null);
   const [surfaceRevision, setSurfaceRevision] = useState(0);
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [isScreenSharePending, setIsScreenSharePending] = useState(false);
   const [screenShareAttempted, setScreenShareAttempted] = useState(false);
   const [screenShareError, setScreenShareError] = useState("");
@@ -292,7 +264,6 @@ export function SessionView({
     lastSurfaceStatePublishedAtRef.current = 0;
     setSurface(null);
     setSurfaceRevision(0);
-    setIsScreenSharing(false);
     setIsScreenSharePending(false);
     setScreenShareAttempted(false);
     setScreenShareError("");
@@ -340,14 +311,14 @@ export function SessionView({
         throw new Error(launch.error ?? "Could not create session");
       }
       deadlineRef.current = typeof launch.session.secondsLeft === "number" ? Date.now() + launch.session.secondsLeft * 1000 : null;
-      const livekitUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
-      if (!launch.participantToken || !livekitUrl) {
+      if (!launch.participantToken || !launch.voiceUrl) {
         throw new Error("Voice session credentials were not returned");
       }
 
       setSessionPersona(launch.persona?.name ? launch.persona : null);
       setConnection({
-        url: livekitUrl,
+        voiceUrl: launch.voiceUrl,
+        iceServers: Array.isArray(launch.iceServers) ? launch.iceServers : [],
         token: launch.participantToken,
         roomName: launch.room ?? launch.session.id,
         sessionId: launch.session.id,
@@ -403,13 +374,15 @@ export function SessionView({
     if (!connection || connected) return;
     let cancelled = false;
     room
-      .connect(connection.url, connection.token)
+      .connect({ voiceUrl: connection.voiceUrl, participantToken: connection.token, iceServers: connection.iceServers })
       .then(() => {
-        if (!cancelled) setConnected(true);
+        if (cancelled) return;
+        setConnected(true);
+        setAgentRoomName("");
       })
       .catch((e) => {
         if (cancelled) return;
-        console.error("LiveKit connect failed:", e);
+        console.error("Voice connect failed:", e);
         setError("Could not connect to the session. Check your connection and try again.");
       });
     return () => {
@@ -420,42 +393,13 @@ export function SessionView({
   useEffect(() => {
     if (!connected || !prejoinMedia.speakerDeviceId) return;
     void room
-      .switchActiveDevice("audiooutput", prejoinMedia.speakerDeviceId)
+      .setSpeaker(prejoinMedia.speakerDeviceId)
       .catch((speakerError) => console.error("Could not apply speaker choice:", speakerError));
   }, [room, connected, prejoinMedia.speakerDeviceId]);
 
-  useEffect(() => {
-    const syncScreenShareState = () => {
-      if (!room.localParticipant.isScreenShareEnabled) {
-        setIsScreenSharing(false);
-        return;
-      }
-      const surface = screenShareSurface(room);
-      if (surface !== "monitor") {
-        setIsScreenSharing(false);
-        setScreenShareError(surface
-          ? "Select Entire Screen, not a browser tab or window."
-          : "This browser could not verify an entire-screen share.");
-        if (!screenShareValidationPendingRef.current) {
-          void room.localParticipant.setScreenShareEnabled(false).catch((error) => {
-            console.error("Could not stop a non-screen share:", error);
-          });
-        }
-        return;
-      }
-      setScreenShareError("");
-      setIsScreenSharing(true);
-    };
-    syncScreenShareState();
-    room.on(RoomEvent.LocalTrackPublished, syncScreenShareState);
-    room.on(RoomEvent.LocalTrackUnpublished, syncScreenShareState);
-    const checkSurface = window.setInterval(syncScreenShareState, 1000);
-    return () => {
-      room.off(RoomEvent.LocalTrackPublished, syncScreenShareState);
-      room.off(RoomEvent.LocalTrackUnpublished, syncScreenShareState);
-      window.clearInterval(checkSurface);
-    };
-  }, [room]);
+  // Only a whole screen counts: enableWholeScreenShare stops a tab or a window with a note (the agent watches the
+  // code or whiteboard). A share the learner stops from the browser's bar ends here too.
+  const isScreenSharing = callState.screenTrack?.getSettings().displaySurface === "monitor";
 
   // Prompt for screen share immediately as soon as the room connects on entry (when the agent asks for it)
   useEffect(() => {
@@ -478,52 +422,22 @@ export function SessionView({
   }, [connected, room, ended, screenShareRequired]);
 
   useEffect(() => {
-    if (!connected) return;
-    const sync = () => {
-      const person = [...room.remoteParticipants.values()].find((participant) => participant.kind === ParticipantKind.AGENT);
-      setAgentRoomName(person ? (person.name ?? "").trim() : null);
-    };
-    sync();
-    room.on(RoomEvent.ParticipantConnected, sync);
-    room.on(RoomEvent.ParticipantDisconnected, sync);
-    room.on(RoomEvent.ParticipantNameChanged, sync);
-    return () => {
-      room.off(RoomEvent.ParticipantConnected, sync);
-      room.off(RoomEvent.ParticipantDisconnected, sync);
-      room.off(RoomEvent.ParticipantNameChanged, sync);
-    };
-  }, [room, connected]);
-
-  useEffect(() => {
     if (!connected || agentRoomName === null || ended || !launched) return;
     if (introSrc && !introDone) return;
     if (releasedRef.current) return;
     releasedRef.current = true;
     void (async () => {
       try {
-        await room.localParticipant.setMicrophoneEnabled(
-          prejoinMedia.microphoneEnabled,
-          prejoinMedia.microphoneDeviceId ? { deviceId: prejoinMedia.microphoneDeviceId } : undefined,
-        );
+        await room.setMic(prejoinMedia.microphoneEnabled, prejoinMedia.microphoneDeviceId);
       } catch (micError) {
         console.error("Could not apply microphone choice:", micError);
       }
       try {
-        await room.localParticipant.setCameraEnabled(
-          prejoinMedia.cameraEnabled,
-          prejoinMedia.cameraDeviceId ? { deviceId: prejoinMedia.cameraDeviceId } : undefined,
-        );
+        await room.setCamera(prejoinMedia.cameraEnabled, prejoinMedia.cameraDeviceId);
       } catch (cameraError) {
         console.error("Could not apply camera choice:", cameraError);
       }
-      try {
-        await room.localParticipant.publishData(
-          new TextEncoder().encode(JSON.stringify({ type: "begin-opening" })),
-          { reliable: true },
-        );
-      } catch (dataError) {
-        console.error("Could not release agent opening:", dataError);
-      }
+      if (!room.send("begin-opening")) console.error("Could not release agent opening: the call is not connected");
     })();
   }, [room, connected, agentRoomName, ended, launched, introSrc, introDone, prejoinMedia]);
 
@@ -583,8 +497,8 @@ export function SessionView({
       if (!trimmed) return;
       setEntries((prev) => [...prev, { role: "user" as const, text: trimmed }]);
       try {
-        // RoomIO listens on lk.chat: interrupt STT wait, then generate_reply.
-        await room.localParticipant.sendText(trimmed, { topic: "lk.chat" });
+        // The agent stops speaking and answers it as the learner's turn.
+        if (!room.send("chat-message", { text: trimmed })) throw new Error("The call is not connected");
       } catch (err) {
         console.error("Could not send chat message:", err);
       }
@@ -645,23 +559,15 @@ export function SessionView({
         : surface?.tool === "canvas"
           ? surface.question
           : "";
-      const payload = new TextEncoder().encode(JSON.stringify({
-        type: "candidate_surface_state",
+      const sent = room.send("candidate_surface_state", {
         visible,
         surface: surface?.tool === "canvas" ? "whiteboard" : surface?.tool === "code" ? "code" : null,
         question_id: visible ? surface.questionId : null,
         question,
         question_type: surface?.tool === "canvas" ? "system-design" : surface?.tool === "code" ? "coding" : null,
         content_revision: surfaceRevision,
-      }));
-      lastSurfaceStatePublishedAtRef.current = Date.now();
-      room.localParticipant.publishData(payload, {
-        reliable: true,
-        topic: "candidate.surface_state",
-      }).catch((publishError) => {
-        lastSurfaceStatePublishedAtRef.current = 0;
-        console.error("Could not publish candidate surface state:", publishError);
       });
+      lastSurfaceStatePublishedAtRef.current = sent ? Date.now() : 0;
     }, delay);
     return () => window.clearTimeout(timeout);
   }, [connected, room, surface, surfaceRevision]);
@@ -687,7 +593,7 @@ export function SessionView({
   }, [isScreenSharePending, room]);
 
   // Browser-confirmed screen state is durable session truth; the brain reads it
-  // through getSessionContext instead of inferring it from LiveKit RPC history.
+  // through getSessionContext instead of inferring it from the call's messages.
   useEffect(() => {
     if (!connection || ended || !workspaceConnected) return;
     const controller = new AbortController();
@@ -718,16 +624,12 @@ export function SessionView({
 
   const handleChoiceSubmission = useCallback(async (option: { id: string; text: string }) => {
     if (surface?.tool !== "choice") return;
-    await room.localParticipant.publishData(
-      new TextEncoder().encode(JSON.stringify({
-        type: "mcq-submission",
-        questionId: surface.questionId,
-        optionId: option.id,
-        optionText: option.text,
-        submitted: true,
-      })),
-      { reliable: true },
-    );
+    if (!room.send("mcq-submission", {
+      questionId: surface.questionId,
+      optionId: option.id,
+      optionText: option.text,
+      submitted: true,
+    })) throw new Error("The call is not connected");
   }, [room, surface]);
 
   const handleCodeSubmission = useCallback(async (questionId: string, language: string, code: string) => {
@@ -735,19 +637,15 @@ export function SessionView({
     const chunks = code.match(/[\s\S]{1,10000}/g) ?? [];
     if (!chunks.length) throw new Error("Enter code before submitting.");
     for (const [index, chunk] of chunks.entries()) {
-      await room.localParticipant.publishData(
-        new TextEncoder().encode(JSON.stringify({
-          type: "code-submission",
-          submissionId,
-          questionId,
-          language,
-          index,
-          total: chunks.length,
-          chunk,
-          submitted: true,
-        })),
-        { reliable: true },
-      );
+      if (!room.send("code-submission", {
+        submissionId,
+        questionId,
+        language,
+        index,
+        total: chunks.length,
+        chunk,
+        submitted: true,
+      })) throw new Error("The call is not connected");
     }
   }, [room]);
 
@@ -756,7 +654,7 @@ export function SessionView({
     question: string,
     submission: { blob: Blob; imageSha256: string },
   ): Promise<boolean> => {
-    if (!connection || !room.localParticipant.identity) return false;
+    if (!connection) return false;
     const revision = 0;
     const acknowledgementKey = `${questionId}:${revision}`;
     let acknowledgementTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -767,7 +665,6 @@ export function SessionView({
         headers: { ...authorization, "Content-Type": "application/json" },
         body: JSON.stringify({
           roomName: connection.roomName,
-          participantIdentity: room.localParticipant.identity,
           questionId,
           revision,
           imageSha256: submission.imageSha256,
@@ -807,7 +704,6 @@ export function SessionView({
         body: JSON.stringify({
           question,
           roomName: connection.roomName,
-          participantIdentity: room.localParticipant.identity,
           questionId,
           revision,
           imageSha256: submission.imageSha256,
@@ -831,14 +727,10 @@ export function SessionView({
           resolve({ accepted: false, message: "The interviewer did not acknowledge the drawing." });
         }
       }, 15_000);
-      await room.localParticipant.publishData(
-        new TextEncoder().encode(JSON.stringify({
-          type: "whiteboard-evaluation",
-          payload: signedAssessment.payload,
-          signature: signedAssessment.signature,
-        })),
-        { reliable: true },
-      );
+      if (!room.send("whiteboard-evaluation", {
+        payload: signedAssessment.payload,
+        signature: signedAssessment.signature,
+      })) throw new Error("The call is not connected");
       const accepted = await acknowledgement;
       if (!accepted.accepted) throw new Error(accepted.message ?? "The whiteboard was rejected");
       return true;
@@ -854,116 +746,89 @@ export function SessionView({
   useEffect(() => {
     if (!connection) return;
     const activeConnection = connection;
+    /** The page in another tab took this call over (a resume): it goes on there, so it doesn't end here (rule 18). */
+    let movedAway = false;
 
-    function handleTranscription(segments: TranscriptionSegment[], participant: { identity?: string } | undefined) {
-      const isUser = participant?.identity === room.localParticipant.identity;
-      for (const seg of segments) {
-        if (isUser && seg.text) {
-          // Clear trainer subtitle text when candidate starts speaking
-          setLatestSpokenText("");
-        } else if (!isUser && seg.text) {
-          // Update trainer subtitles immediately with active streaming or final text
-          setLatestSpokenText(seg.text);
-        }
-
-        if (!seg.final) continue;
-        const role = isUser ? ("user" as const) : ("trainer" as const);
-        setEntries((prev) => {
-          const last = prev[prev.length - 1];
-          if (role === "trainer" && last?.role === "trainer" && (last.text === seg.text || seg.text.startsWith(last.text))) {
-            const next = [...prev.slice(0, -1), { role, text: seg.text }];
-            entriesRef.current = next;
-            return next;
-          }
-          const next = [...prev, { role, text: seg.text }];
-          entriesRef.current = next;
-          return next;
-        });
-
-        if (!isUser && activeConnection.sessionId) {
-          void fetch(`/api/sessions/${activeConnection.sessionId}`, {
-            headers: activeConnection.runtimeToken
-              ? { Authorization: `Bearer ${activeConnection.runtimeToken}` }
-              : {},
+    function addLine(role: Entry["role"], text: string) {
+      setEntries((prev) => {
+        const last = prev[prev.length - 1];
+        // A typed message is shown when sent; the agent's copy of it is the same line.
+        if (last?.role === role && last.text === text) return prev;
+        const next = [...prev, { role, text }];
+        entriesRef.current = next;
+        return next;
+      });
+      if (role === "trainer" && activeConnection.sessionId) {
+        void fetch(`/api/sessions/${activeConnection.sessionId}`, {
+          headers: activeConnection.runtimeToken
+            ? { Authorization: `Bearer ${activeConnection.runtimeToken}` }
+            : {},
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((snap) => {
+            if (snap?.coverage) {
+              setCoverage(snap.coverage);
+              coverageRef.current = snap.coverage;
+            }
           })
-            .then((res) => (res.ok ? res.json() : null))
-            .then((snap) => {
-              if (snap?.coverage) {
-                setCoverage(snap.coverage);
-                coverageRef.current = snap.coverage;
-              }
-            })
-            .catch(() => {});
+          .catch(() => {});
+      }
+    }
+
+    function handleMessage(data: Record<string, unknown>) {
+      const ending = callEnding(data);
+      if (ending === "moved") movedAway = true;
+      else if (ending) void handleDisconnect(ending === "completed" ? "completed" : "disconnected");
+      else if (data.type === "transcript") {
+        // One line per turn, once said (agent/src/calls/call.py _say_transcript).
+        const role = data.role === "user" ? "user" : data.role === "trainer" ? "trainer" : null;
+        if (role && typeof data.text === "string" && data.text) addLine(role, data.text);
+      } else if (data.type === "interview_question_started") {
+        const metadata = data.metadata as { question?: { spokenText?: string } } | undefined;
+        if (metadata?.question?.spokenText) {
+          setLatestSpokenText(metadata.question.spokenText);
+          addLine("trainer", metadata.question.spokenText);
+        }
+      } else if (data.type === "whiteboard_answer_status") {
+        const questionId = typeof data.questionId === "string" ? data.questionId : "";
+        const revision = typeof data.revision === "number" ? data.revision : -1;
+        const resolve = whiteboardAcknowledgementsRef.current.get(`${questionId}:${revision}`);
+        if (resolve) {
+          whiteboardAcknowledgementsRef.current.delete(`${questionId}:${revision}`);
+          resolve({
+            accepted: data.status === "accepted",
+            message: typeof data.message === "string" ? data.message : undefined,
+          });
+        }
+      } else if (data.type === "screen_feedback_highlight") {
+        const questionId = typeof data.questionId === "string" ? data.questionId : "";
+        const fromLine = Number(data.fromLine);
+        const toLine = Number(data.toLine);
+        if (
+          Number.isInteger(fromLine) &&
+          Number.isInteger(toLine) &&
+          fromLine >= 1 &&
+          toLine >= fromLine
+        ) {
+          setSurface((current) => current?.tool === "code" && current.questionId === questionId
+            ? { ...current, highlightLines: [fromLine, toLine] as [number, number] }
+            : current);
         }
       }
     }
 
-    function handleData(payload: Uint8Array, participant?: RemoteParticipant) {
-      try {
-        const text = new TextDecoder().decode(payload);
-        const data = JSON.parse(text) as Record<string, unknown>;
-        if (data.type === "session-ended" && data.status === "completed") {
-          void handleDisconnect("completed");
-        } else if (data.type === "interview_question_started") {
-          const metadata = data.metadata as { question?: { spokenText?: string } } | undefined;
-          if (metadata?.question?.spokenText) {
-            const spoken = metadata.question.spokenText;
-            setLatestSpokenText(spoken);
-            setEntries((prev) => {
-              const last = prev[prev.length - 1];
-              if (last?.role === "trainer" && last.text === spoken) return prev;
-              const next = [...prev, { role: "trainer" as const, text: spoken }];
-              entriesRef.current = next;
-              return next;
-            });
-          }
-        } else if (data.type === "whiteboard_answer_status") {
-          if (participant?.kind !== ParticipantKind.AGENT) return;
-          const questionId = typeof data.questionId === "string" ? data.questionId : "";
-          const revision = typeof data.revision === "number" ? data.revision : -1;
-          const resolve = whiteboardAcknowledgementsRef.current.get(`${questionId}:${revision}`);
-          if (resolve) {
-            whiteboardAcknowledgementsRef.current.delete(`${questionId}:${revision}`);
-            resolve({
-              accepted: data.status === "accepted",
-              message: typeof data.message === "string" ? data.message : undefined,
-            });
-          }
-        } else if (data.type === "screen_feedback_highlight") {
-          if (participant?.kind !== ParticipantKind.AGENT) return;
-          const questionId = typeof data.questionId === "string" ? data.questionId : "";
-          const fromLine = Number(data.fromLine);
-          const toLine = Number(data.toLine);
-          if (
-            Number.isInteger(fromLine) &&
-            Number.isInteger(toLine) &&
-            fromLine >= 1 &&
-            toLine >= fromLine
-          ) {
-            setSurface((current) => current?.tool === "code" && current.questionId === questionId
-              ? { ...current, highlightLines: [fromLine, toLine] as [number, number] }
-              : current);
-          }
-        }
-      } catch {}
-    }
-
-    function handleRoomDisconnected(reason?: DisconnectReason) {
-      if (endingRef.current) return;
-      // The same person joined this call from another tab (a resume): the call goes on there, so don't end it here
-      // (specs/practice.md rule 18).
-      if (reason === DisconnectReason.DUPLICATE_IDENTITY) return;
-      void handleDisconnect("disconnected");
-    }
-
-    room.on(RoomEvent.TranscriptionReceived, handleTranscription);
-    room.on(RoomEvent.DataReceived, handleData);
-    room.on(RoomEvent.Disconnected, handleRoomDisconnected);
-
+    callEvents.current = {
+      onMessage: handleMessage,
+      // The trainer's words as they are spoken; the learner speaking clears them.
+      onAgentWords: (text) => setLatestSpokenText(text),
+      onUserSpeaking: () => setLatestSpokenText(""),
+      onDisconnected: () => {
+        if (endingRef.current || movedAway) return;
+        void handleDisconnect("disconnected");
+      },
+    };
     return () => {
-      room.off(RoomEvent.TranscriptionReceived, handleTranscription);
-      room.off(RoomEvent.DataReceived, handleData);
-      room.off(RoomEvent.Disconnected, handleRoomDisconnected);
+      callEvents.current = {};
     };
   }, [room, connection, handleDisconnect, resetSessionState]);
 
@@ -980,7 +845,7 @@ export function SessionView({
   }, [room]);
 
   const title = scenarioName ?? agentNames[agent] ?? agent.replaceAll("-", " ");
-  // In the room, the name is the agent participant's. Before that, a role play names nobody: the default persona is not who will answer.
+  // Who answers: the session's persona once the call has started. Before that, a role play names nobody: the default persona is not who will answer.
   const trainerName = agentRoomName || sessionPersona?.name || (!agentPersonaPools[agent] ? agentPersonaNames[agent] : "") || "";
 
   if (sessionCode && !prejoinComplete) {
@@ -1267,8 +1132,8 @@ export function SessionView({
       animate={{ opacity: 1 }}
       transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
     >
-      <RoomContext.Provider value={room}>
-        <LiveKitWorkspaceProvider
+      <VoiceCallProvider call={room}>
+        <WorkspaceProvider
           sessionId={connection?.sessionId}
           runtimeToken={connection?.runtimeToken}
           onSurface={handleSurface}
@@ -1429,7 +1294,7 @@ export function SessionView({
                         <ScenarioIntro
                           key={agent}
                           src={introPlaybackSrc ?? introSrc}
-                          room={connected ? room : null}
+                          call={connected ? room : null}
                           onFinished={() => setIntroDone(true)}
                           className="h-full min-h-0 w-full"
                         />
@@ -1515,7 +1380,7 @@ export function SessionView({
           >
             <time className="col-span-2 text-center font-mono text-sm tabular-nums md:col-span-1 md:text-left" aria-label="Session time">{elapsedLabel}</time>
             <SessionControlBar
-              room={room}
+              call={room}
               isConnected={connected}
               chatOpen={sidebarOpen}
               onChatToggle={() => setSidebarOpen((v) => !v)}
@@ -1562,9 +1427,8 @@ export function SessionView({
               </Card>
             </div>
           )}
-        </LiveKitWorkspaceProvider>
-        <RoomAudioRenderer />
-      </RoomContext.Provider>
+        </WorkspaceProvider>
+      </VoiceCallProvider>
     </motion.div>
   );
 }
@@ -1809,13 +1673,13 @@ const INTRO_WAIT_FOR_ROOM_MS = 5_000;
 
 function ScenarioIntro({
   src,
-  room,
+  call,
   onFinished,
   className,
 }: {
   src: string;
-  /** The connected call, or null while it connects. The intro's sound is published into it for the recording. */
-  room: Room | null;
+  /** The connected call, or null while it connects. The intro's sound goes into it for the recording. */
+  call: VoiceCall | null;
   onFinished?: () => void;
   className?: string;
 }) {
@@ -1827,7 +1691,7 @@ function ScenarioIntro({
   const [releaseDeadline, setReleaseDeadline] = useState<number | null>(null);
   // Start once the call is connected (so the recording has the intro's sound from its first word), or after a short wait.
   const [roomWaitOver, setRoomWaitOver] = useState(false);
-  const canStart = room !== null || roomWaitOver;
+  const canStart = call !== null || roomWaitOver;
   // The video first loads in CORS mode so its sound can be captured. A host that doesn't allow that makes the load
   // fail; it then reloads without CORS and plays as before, with no intro sound in the recording.
   const [corsMode, setCorsMode] = useState(true);
@@ -1854,32 +1718,24 @@ function ScenarioIntro({
     });
   }, [latchedSrc, canStart, corsMode]);
 
-  // The intro plays in this page only, so the call recording (LiveKit room composite) never heard it. Publish its
-  // sound into the call as its own track. It is not a microphone track: the voice agent listens to the
-  // microphone only, so it never takes the intro for the learner speaking.
+  // The intro plays in this page only, so the call's recording (made by the agent) would not have it. Its sound goes
+  // into the call in the mic's place until the mic is turned on, after the intro: the agent doesn't listen to the
+  // learner until its opening has been spoken, so it never takes the intro for the learner speaking.
   useEffect(() => {
     const el = video.current;
-    if (!el || !room || !corsLoaded) return;
+    if (!el || !call || !corsLoaded) return;
     let cancelled = false;
     let intro: { track: MediaStreamTrack; stop: () => void } | null = null;
-    let published = false;
     void (async () => {
       intro = await introAudioTrack(el);
       if (!intro || cancelled) return intro?.stop();
-      try {
-        await room.localParticipant.publishTrack(intro.track, { name: "intro-audio", source: Track.Source.Unknown });
-        published = true;
-        if (cancelled) await room.localParticipant.unpublishTrack(intro.track, false);
-      } catch (error) {
-        console.error("Could not add the intro's sound to the recording:", error);
-      }
+      call.playIntoCall(intro.track);
     })();
     return () => {
       cancelled = true;
-      if (intro && published) void room.localParticipant.unpublishTrack(intro.track, false).catch(() => undefined);
       intro?.stop();
     };
-  }, [room, corsLoaded]);
+  }, [call, corsLoaded]);
 
   useEffect(() => {
     if (releaseDeadline === null) return;

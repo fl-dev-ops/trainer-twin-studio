@@ -14,7 +14,7 @@ function roots(configFile: string) {
 test("production type-check excludes browser harnesses that require another service's dependencies", () => {
   const files = roots("tsconfig.json");
   expect(files.some(file => file.includes("/e2e/"))).toBe(false);
-  expect(files).toContain(resolve(root, "lib/livekit-workspaces.tsx"));
+  expect(files).toContain(resolve(root, "lib/workspaces.tsx"));
   expect(files).toContain(resolve(root, "components/session-view.tsx"));
 });
 

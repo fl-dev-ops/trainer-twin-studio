@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useStartAudio, useTrackToggle } from "@livekit/components-react";
 import { LoaderCircle, MessageSquareText, Mic, MicOff, Paperclip, PhoneOff, Video, VideoOff, Volume2 } from "lucide-react";
-import { Room, Track } from "livekit-client";
+import { useCallState } from "@/lib/voice-call-react";
+import type { VoiceCall } from "@/lib/voice-client";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
  * Call controls (V2 prototype): the toggle pill and the End button.
  */
 export function SessionControlBar({
-  room,
+  call,
   isConnected,
   chatOpen,
   onChatToggle,
@@ -25,7 +25,7 @@ export function SessionControlBar({
   onAttach,
   attaching = false,
 }: {
-  room?: Room;
+  call?: VoiceCall;
   isConnected: boolean;
   chatOpen: boolean;
   onChatToggle: () => void;
@@ -35,17 +35,23 @@ export function SessionControlBar({
   attaching?: boolean;
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const { buttonProps: cameraProps, enabled: cameraOn, pending: cameraPending } = useTrackToggle({ room, source: Track.Source.Camera });
-  const { buttonProps: micProps, enabled: micOn, pending: micPending } = useTrackToggle({ room, source: Track.Source.Microphone });
-  const { mergedProps: audioProps, canPlayAudio } = useStartAudio({ room, props: {} });
+  const { cameraOn, micOn, audioBlocked } = useCallState(call);
+  const [cameraPending, setCameraPending] = useState(false);
+  const [micPending, setMicPending] = useState(false);
+  const toggle = (setPending: (pending: boolean) => void, change: () => Promise<void> | undefined) => {
+    setPending(true);
+    void Promise.resolve(change()).catch((error) => console.error("Could not change the device:", error)).finally(() => setPending(false));
+  };
+  const cameraProps = { onClick: () => toggle(setCameraPending, () => call?.setCamera(!cameraOn)), disabled: !call || cameraPending };
+  const micProps = { onClick: () => toggle(setMicPending, () => call?.setMic(!micOn)), disabled: !call || micPending };
 
   if (!isConnected) return null;
 
   return (
     <>
       <div aria-label="Session controls" role="toolbar" className="flex w-fit min-w-0 flex-wrap items-center gap-1 rounded-full bg-muted p-1">
-        {!canPlayAudio && (
-          <Button {...audioProps} type="button" variant="secondary" title="Enable audio">
+        {audioBlocked && (
+          <Button onClick={() => void call?.resumeAudio()} type="button" variant="secondary" title="Enable audio">
             <Volume2 />
             Enable audio
           </Button>

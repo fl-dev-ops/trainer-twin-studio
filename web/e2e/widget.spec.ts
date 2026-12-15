@@ -10,7 +10,7 @@ import { e2eUrl } from "./env";
 import { as, seed } from "./seed-data";
 import { e2eBotView, updateE2eBot } from "./bots";
 import { customerServer, CUSTOMER_ORIGIN, DISALLOWED_ORIGIN } from "./widget-fixtures/customer";
-import type {} from "./widget-fixtures/fake-livekit";
+import type {} from "./widget-fixtures/fake-voice-call";
 import type {} from "../../widgets/src/loader";
 
 const widgetConfig = z.object({
@@ -142,7 +142,8 @@ async function simulatedCalls(page: Page, options: { pendingStart?: boolean; dur
     const milliseconds = options.durationMs ?? 60_000;
     await route.fulfill({ json: {
       session: { id: "widget-browser-session", runtimeToken: "unused-runtime-secret", embedToken: "end-capability-secret", secondsLeft: Math.ceil(milliseconds / 1000), endsAt: Date.now() + milliseconds, serverTime: Date.now() },
-      participantToken: "livekit-boundary-secret", room: "widget-browser-session",
+      participantToken: "call-boundary-secret", room: "widget-browser-session",
+      voiceUrl: "https://agent.test/calls/widget-browser-session/offer", iceServers: [{ urls: "stun:stun.test:3478" }],
     } });
   });
   await page.route("**/api/public/widgets/sessions/*/end", async (route) => {
@@ -563,7 +564,7 @@ test.describe.serial("cross-origin hosted voice widget", () => {
       [visitorKey()]: expect.any(String),
       [`trainertwin-widget:name:${agentId}:${CUSTOMER_ORIGIN}`]: "Visitor Name",
     });
-    expect(JSON.stringify(stored)).not.toMatch(/end-capability-secret|livekit-boundary-secret|unused-runtime-secret|Bearer/);
+    expect(JSON.stringify(stored)).not.toMatch(/end-capability-secret|call-boundary-secret|unused-runtime-secret|Bearer/);
     await expectOnlySafeMessages(page);
   });
 

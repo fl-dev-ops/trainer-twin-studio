@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { getAgentConfigForAgent } from "@/lib/specs";
-import { parseWorkspaceCommandSurface } from "@/lib/livekit-workspaces";
+import { parseWorkspaceCommandSurface } from "@/lib/workspaces";
 import {
   listPendingWorkspaceCommands,
   completeWorkspaceCommand,
@@ -105,7 +105,7 @@ async function main() {
       },
     });
 
-    // Background consumer standing in for browser / LiveKitWorkspaceProvider
+    // Background consumer standing in for browser / WorkspaceProvider
     const consumerPromise = (async () => {
       while (polling) {
         try {

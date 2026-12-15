@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { useVoiceAssistant } from "@livekit/components-react";
+import { useCallState } from "@/lib/voice-call-react";
 import { ArrowUp, X } from "lucide-react";
 import type { Entry } from "@/lib/session-transcript";
 import { cn } from "@/lib/utils";
@@ -23,7 +23,7 @@ export function SessionSidebar({
   disabled?: boolean;
   className?: string;
 }) {
-  const { state } = useVoiceAssistant();
+  const { agent: state } = useCallState();
   const isSpeaking = state === "speaking";
   const isThinking = state === "thinking";
   const [inputText, setInputText] = useState("");

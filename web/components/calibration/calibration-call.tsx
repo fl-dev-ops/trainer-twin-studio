@@ -7,8 +7,8 @@ import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Flag, LoaderCircle, Mic, Paperclip, Volume2 } from "lucide-react";
-import { RoomAudioRenderer, RoomContext, useLocalParticipant, useStartAudio, useTrackToggle, useVoiceAssistant } from "@livekit/components-react";
-import { type LocalAudioTrack, ParticipantEvent, type RemoteAudioTrack, Room, RoomEvent, Track, type TranscriptionSegment } from "livekit-client";
+import { useCallState, useNewVoiceCall, VoiceCallProvider } from "@/lib/voice-call-react";
+import { callEnding, type CallHandlers, type VoiceCall } from "@/lib/voice-client";
 import {
   ArrowUpRightIcon,
   CallEndedIcon,
@@ -29,7 +29,7 @@ import { RoleplayIcon } from "@/components/icons";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Marker, MarkerContent } from "@/components/ui/marker";
-import { LiveKitWorkspaceProvider, requestAgentExit } from "@/lib/livekit-workspaces";
+import { WorkspaceProvider, requestAgentExit } from "@/lib/workspaces";
 import { twinClient } from "@/lib/twin/client";
 import { isFeelsOffMessage, joinsLearnerTurn, type CalibrationScore } from "@/lib/twin/stats";
 import { toast } from "sonner";
@@ -110,21 +110,26 @@ function micProblem(error: unknown, retry = "click the mic") {
 }
 
 export function CalibrationCall(props: CallProps) {
-  const room = useMemo(
-    () => new Room({ adaptiveStream: true, disconnectOnPageLeave: false, audioCaptureDefaults: { autoGainControl: true, echoCancellation: true, noiseSuppression: true } }),
-    [],
-  );
-  // The page leaving is handled by useEndCallOnLeave (after "Leave site?"), not by the room's own default.
+  // The call's events go to whatever `events` holds now (set by Call). The page leaving is handled by useEndCallOnLeave.
+  const events = useRef<CallHandlers>({});
+  const room = useNewVoiceCall({
+    onMessage: (message) => events.current.onMessage?.(message),
+    onAgentWords: (text, newReply) => events.current.onAgentWords?.(text, newReply),
+    onUserSpeaking: () => events.current.onUserSpeaking?.(),
+    onDisconnected: () => events.current.onDisconnected?.(),
+  });
   useEndCallOnLeave(room);
   return (
-    <RoomContext.Provider value={room}>
-      <Call room={room} {...props} />
-      <RoomAudioRenderer />
-    </RoomContext.Provider>
+    <VoiceCallProvider call={room}>
+      <Call room={room} events={events} {...props} />
+    </VoiceCallProvider>
   );
 }
 
-function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = null, learner, attach, blocked }: CallProps & { room: Room }) {
+function Call({ room, events, slug, scenarioName, twinName, twin = false, photoUrl = null, learner, attach, blocked }: CallProps & {
+  room: VoiceCall;
+  events: React.RefObject<CallHandlers>;
+}) {
   // Studio calls open on the pre-join, so a refresh or Back never starts a call; a learner's started from a click already.
   const [phase, setPhase] = useState<Phase>(learner ? "connecting" : "ready");
   const router = useRouter();
@@ -134,12 +139,19 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   const [turns, setTurns] = useState<CalibrationTurn[]>([]);
   const [liveText, setLiveText] = useState("");
   const [seconds, setSeconds] = useState(0);
-  // The mic button is LiveKit's (as the learner session's): it reads the real track, so it can't drift from it.
-  const { toggle: toggleMic, enabled: micOn, pending: micPending } = useTrackToggle({
-    room,
-    source: Track.Source.Microphone,
-    onDeviceError: (micError) => toast.error(micProblem(micError)),
-  });
+  // The mic button reads the call's own track, so it can't drift from it.
+  const { agent: agentState, agentTrack, micOn, micTrack, audioBlocked } = useCallState(room);
+  const [micPending, setMicPending] = useState(false);
+  const toggleMic = async (on = !micOn) => {
+    setMicPending(true);
+    try {
+      await room.setMic(on);
+    } catch (micError) {
+      toast.error(micProblem(micError));
+    } finally {
+      setMicPending(false);
+    }
+  };
   const muted = !micOn;
   /** Typing instead of speaking: the message box above the call controls. */
   const [composerOpen, setComposerOpen] = useState(false);
@@ -169,12 +181,11 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   const nextId = useRef(0);
   /** Typed messages already shown; the agent echoes each back as your transcript once, which is skipped. */
   const typedEchoes = useRef<string[]>([]);
-  const { state: agentState, audioTrack: agentAudio } = useVoiceAssistant();
   /** After you finish speaking, while the twin works out its answer (before its words start streaming). */
   const thinking = phase === "live" && agentState === "thinking" && !liveText;
   useLeaveWarning(phase === "live");
-  const { microphoneTrack } = useLocalParticipant({ room });
-  const { mergedProps: audioProps, canPlayAudio } = useStartAudio({ room, props: {} });
+  const audioProps = { onClick: () => void room.resumeAudio() };
+  const canPlayAudio = !audioBlocked;
 
   const updateTurns = useCallback((next: (turns: CalibrationTurn[]) => CalibrationTurn[]) => {
     setTurns((prev) => {
@@ -244,20 +255,18 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   );
 
   /**
-   * Opens the mic and lets the twin speak ("begin-opening"), once both the get-ready countdown is over and the agent
-   * is in the room, whichever comes last (as /talk). The session was started with holdOpening, so it waits.
+   * Opens the mic and lets the twin speak ("begin-opening"), once both the get-ready countdown is over and the call
+   * has connected, whichever comes last (as /talk). The session was started with holdOpening, so it waits.
    */
   const tryRelease = useCallback(async () => {
     if (!countdownDoneRef.current || !agentInRef.current || releasedRef.current || endingRef.current) return;
     releasedRef.current = true;
-    await room.localParticipant.setMicrophoneEnabled(true).catch((micError) => {
+    await room.setMic(true).catch((micError) => {
       // Safari may refuse a mic that wasn't started from a click: say why (the button shows it off; a click retries).
       console.error("Microphone failed:", micError);
       toast.error(micProblem(micError));
     });
-    await room.localParticipant
-      .publishData(new TextEncoder().encode(JSON.stringify({ type: "begin-opening" })), { reliable: true })
-      .catch((dataError) => console.error("Could not release the opening:", dataError));
+    if (!room.send("begin-opening")) console.error("Could not release the opening: the call is not connected");
     setPhase("live");
   }, [room]);
 
@@ -299,11 +308,9 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
         }),
       });
       const launch = await response.json().catch(() => ({}));
-      if (!response.ok || !launch.session?.id || !launch.participantToken) {
+      if (!response.ok || !launch.session?.id || !launch.participantToken || !launch.voiceUrl) {
         throw new Error(launch.error ?? "Could not start the call.");
       }
-      const url = process.env.NEXT_PUBLIC_LIVEKIT_URL;
-      if (!url) throw new Error("Voice calls are not configured.");
       const active = { sessionId: launch.session.id as string, runtimeToken: launch.session.runtimeToken as string };
       connectionRef.current = active;
       setConnection(active);
@@ -311,19 +318,15 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
         calibrationIdRef.current = launch.session.calibrationId;
         setCalibrationId(launch.session.calibrationId);
       }
-      await room.connect(url, launch.participantToken).catch((connectError) => {
-        console.error("LiveKit connect failed:", connectError);
+      await room.connect({ voiceUrl: launch.voiceUrl, participantToken: launch.participantToken, iceServers: launch.iceServers }).catch((connectError) => {
+        console.error("Voice connect failed:", connectError);
         throw new Error("Could not connect to the call. Check your connection and try again.");
       });
       joinedRef.current = true;
 
-      // Same hand-off as /talk: once the agent is in the room (and the countdown is over), it speaks first.
-      const agentIn = () => {
-        agentInRef.current = true;
-        void tryRelease();
-      };
-      if (room.remoteParticipants.size > 0) agentIn();
-      else room.once(RoomEvent.ParticipantConnected, agentIn);
+      // Same hand-off as /talk: once the agent has answered (and the countdown is over), it speaks first.
+      agentInRef.current = true;
+      void tryRelease();
     } catch (startError) {
       endingRef.current = true;
       setCountdown(null);
@@ -382,53 +385,40 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   }, [phase]);
 
   useEffect(() => {
-    function onTranscription(segments: TranscriptionSegment[], participant?: { identity?: string }) {
-      const isYou = participant?.identity === room.localParticipant.identity;
-      for (const segment of segments) {
-        if (!segment.text) continue;
-        if (!segment.final) {
-          setLiveText(isYou ? "" : segment.text);
-          continue;
-        }
-        if (!isYou) setLiveText("");
-        const text = segment.text;
-        const echo = isYou ? typedEchoes.current.indexOf(text.trim()) : -1;
-        if (echo >= 0) {
-          typedEchoes.current.splice(echo, 1);
-          continue;
-        }
-        updateTurns((prev) => {
-          const last = prev[prev.length - 1];
-          // The agent re-sends a growing final for one utterance; keep it as one turn (as /talk does).
-          if (!isYou && last?.speaker === "twin" && (last.text === text || text.startsWith(last.text))) {
-            return [...prev.slice(0, -1), { ...last, text }];
-          }
-          // Your speech arrives in pieces: keep adding to your bubble until the twin replies.
-          if (isYou && joinsLearnerTurn(last, text)) return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}` }];
-          return [...prev, { id: `t${nextId.current++}`, speaker: isYou ? "you" : "twin", text }];
-        });
+    function addTurn(isYou: boolean, text: string) {
+      if (!isYou) setLiveText("");
+      const echo = isYou ? typedEchoes.current.indexOf(text.trim()) : -1;
+      if (echo >= 0) {
+        typedEchoes.current.splice(echo, 1);
+        return;
       }
+      updateTurns((prev) => {
+        const last = prev[prev.length - 1];
+        // Your speech can arrive in pieces: keep adding to your bubble until the twin replies.
+        if (isYou && joinsLearnerTurn(last, text)) return [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}` }];
+        return [...prev, { id: `t${nextId.current++}`, speaker: isYou ? "you" : "twin", text }];
+      });
     }
-    function onData(payload: Uint8Array) {
-      try {
-        const data = JSON.parse(new TextDecoder().decode(payload)) as { type?: string; status?: string };
-        if (data.type === "session-ended" && data.status === "completed") void end("completed");
-      } catch {
-        // not JSON: ignore
-      }
-    }
-    function onDisconnected() {
-      if (joinedRef.current && !endingRef.current) void end("abandoned");
-    }
-    room.on(RoomEvent.TranscriptionReceived, onTranscription);
-    room.on(RoomEvent.DataReceived, onData);
-    room.on(RoomEvent.Disconnected, onDisconnected);
-    return () => {
-      room.off(RoomEvent.TranscriptionReceived, onTranscription);
-      room.off(RoomEvent.DataReceived, onData);
-      room.off(RoomEvent.Disconnected, onDisconnected);
+    events.current = {
+      onMessage: (data) => {
+        // One line per turn, once said (agent/src/calls/call.py _say_transcript).
+        const ending = callEnding(data);
+        if (data.type === "transcript" && typeof data.text === "string" && data.text) addTurn(data.role === "user", data.text);
+        // A call moved to another tab goes on there: this page leaves without saving over it.
+        else if (ending === "moved") joinedRef.current = false;
+        else if (ending) void end(ending === "completed" ? "completed" : "abandoned");
+      },
+      // The twin's words as they are spoken; you speaking clears them.
+      onAgentWords: (text) => setLiveText(text),
+      onUserSpeaking: () => setLiveText(""),
+      onDisconnected: () => {
+        if (joinedRef.current && !endingRef.current) void end("abandoned");
+      },
     };
-  }, [room, end, updateTurns]);
+    return () => {
+      events.current = {};
+    };
+  }, [events, end, updateTurns]);
 
   /** Twin calls rate only once their calibration exists; role plays rate on the page only. */
   const canRate = !twin || calibrationId !== null;
@@ -450,7 +440,7 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
     pendingRatings.current.add(write);
   };
 
-  /** A typed message: the agent reads lk.chat like speech and replies; it counts as your turn here. */
+  /** A typed message: the agent takes it as your turn and replies; it counts as your turn here. */
   async function sendMessage(event: React.FormEvent) {
     event.preventDefault();
     const text = draft.trim();
@@ -467,10 +457,7 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
         ? [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}` }]
         : [...prev, { id: `t${nextId.current++}`, speaker: "you", text }];
     });
-    await room.localParticipant.sendText(text, { topic: "lk.chat" }).catch((sendError) => {
-      console.error("Could not send the message:", sendError);
-      toast.error("That message was not sent.");
-    });
+    if (!room.send("chat-message", { text })) toast.error("That message was not sent.");
   }
 
   /** The twin reply whose "Why this answer" is open (calibration only). */
@@ -492,20 +479,14 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
     onUploaded: (doc, file) => setAttachedFiles((map) => new Map(map).set(doc.id, { name: doc.name, mediaType: file.type || null })),
   });
 
-  /** The browser's mic track, if it was stopped or paused by the browser itself (Safari does) rather than muted by you. */
-  const pausedMic = () => {
-    const track = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track as LocalAudioTrack | undefined;
-    const raw = track?.mediaStreamTrack;
-    return track && raw && (raw.readyState === "ended" || raw.muted) ? track : null;
-  };
+  /** The browser stopped or paused the mic itself (Safari does), rather than you muting it. */
+  const pausedMic = () => Boolean(micTrack && (micTrack.readyState === "ended" || micTrack.muted));
 
   async function onMicClick() {
-    const paused = pausedMic();
-    if (!paused) return void (await toggleMic());
+    if (!pausedMic()) return void (await toggleMic());
     // Safari stopped or paused the capture: take a fresh one from this click and keep the mic on.
     try {
-      await paused.restartTrack();
-      await toggleMic(true);
+      await room.restartMic();
     } catch (micError) {
       console.error("Microphone restart failed:", micError);
       toast.error(micProblem(micError));
@@ -513,23 +494,13 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   }
 
   // Tell the trainer when the browser itself pauses the mic mid-call (Safari does); a click on the mic brings it back.
+  // A restarted mic is a new browser track, so this watches again whenever the track changes.
   useEffect(() => {
-    const local = room.localParticipant;
-    let raw: MediaStreamTrack | undefined;
+    if (!micTrack) return;
     const onBrowserPause = () => toast.warning("Your browser paused the microphone. Click the mic to turn it back on.");
-    const watch = () => {
-      raw?.removeEventListener("mute", onBrowserPause);
-      raw = local.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
-      raw?.addEventListener("mute", onBrowserPause);
-    };
-    // A restarted mic is a new browser track, so watch again whenever the mic is (re)published or unmuted.
-    local.on(ParticipantEvent.LocalTrackPublished, watch).on(ParticipantEvent.TrackUnmuted, watch);
-    watch();
-    return () => {
-      local.off(ParticipantEvent.LocalTrackPublished, watch).off(ParticipantEvent.TrackUnmuted, watch);
-      raw?.removeEventListener("mute", onBrowserPause);
-    };
-  }, [room]);
+    micTrack.addEventListener("mute", onBrowserPause);
+    return () => micTrack.removeEventListener("mute", onBrowserPause);
+  }, [micTrack]);
 
   // Show the twin's words as they stream in, then the finished turn with its rating buttons.
   const captions: (CalibrationTurn & { streaming?: boolean })[] = liveText
@@ -546,7 +517,7 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
   }, [turns, liveText, thinking]);
 
   return (
-    <LiveKitWorkspaceProvider
+    <WorkspaceProvider
       sessionId={connection?.sessionId}
       runtimeToken={connection?.runtimeToken}
       onSurface={ignoreSurface}
@@ -703,10 +674,7 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
             {/* Pinned to the bottom of the window; the area above leaves room for it. The voice waves run behind it. */}
             <div className="fixed inset-x-0 bottom-0 z-10 flex flex-col items-center gap-4 bg-background px-6 pt-3 pb-6">
               {phase === "live" ? (
-                <CallWaves
-                  agentTrack={agentAudio?.publication.track as RemoteAudioTrack | undefined}
-                  micTrack={microphoneTrack?.track as LocalAudioTrack | undefined}
-                />
+                <CallWaves agentTrack={agentTrack} micTrack={micTrack} />
               ) : null}
               {composerOpen ? (
                 <form onSubmit={(event) => void sendMessage(event)} className="relative flex w-full max-w-[440px] items-center gap-2 rounded-full border bg-card p-1.5 pl-4">
@@ -829,7 +797,7 @@ function Call({ room, slug, scenarioName, twinName, twin = false, photoUrl = nul
           </>
         )}
       </div>
-    </LiveKitWorkspaceProvider>
+    </WorkspaceProvider>
   );
 }
 

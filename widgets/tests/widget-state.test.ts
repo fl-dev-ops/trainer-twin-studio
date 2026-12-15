@@ -4,7 +4,7 @@ import { callStartError, parseConfig, parseSession, remainingCallMs, visitorName
 const config = {
   agentId: "agent_123", parentOrigin: "https://customer.example", name: "Asha's twin",
   trainerName: "Asha", photoUrl: null, welcome: "Talk to my AI twin",
-  accentColor: "#315327", maxSeconds: 120, livekitUrl: "wss://voice.example",
+  accentColor: "#315327", maxSeconds: 120,
 };
 
 describe("hosted widget input boundaries", () => {
@@ -34,7 +34,6 @@ describe("hosted widget input boundaries", () => {
       { parentOrigin: "https://customer.example/path" },
       { parentOrigin: "https://customer.example/" },
       { parentOrigin: "null" },
-      { livekitUrl: "javascript:alert(1)" },
       { agentId: "../../private" },
       { accentColor: "red; background:url(https://attacker.example)" },
       { maxSeconds: 0 },
@@ -55,17 +54,21 @@ describe("hosted widget input boundaries", () => {
     }
   });
 
-  test("only extracts session-scoped capabilities and LiveKit token", () => {
+  const voice = { voiceUrl: "https://calls.example/calls/session_1/offer", iceServers: [{ urls: "stun:stun.example:3478" }] };
+
+  test("only extracts session-scoped capabilities and the call's token, address and ICE servers", () => {
     const result = parseSession({
       session: { id: "session_1", embedToken: "signed-end-capability", runtimeToken: "must-not-be-used", secondsLeft: 117 },
-      participantToken: "livekit-token", room: "session_1",
+      participantToken: "call-token", room: "session_1", ...voice,
     });
     expect(result).toEqual({
       session: { id: "session_1", embedToken: "signed-end-capability", secondsLeft: 117 },
-      participantToken: "livekit-token",
+      participantToken: "call-token", ...voice,
     });
     expect("runtimeToken" in result.session).toBe(false);
-    expect(parseSession({ session: { id: "s", embedToken: "end", secondsLeft: 60, endsAt: 1794998400000 }, participantToken: "lk" }).session.endsAt).toBe(1794998400000);
+    expect(parseSession({ session: { id: "s", embedToken: "end", secondsLeft: 60, endsAt: 1794998400000 }, participantToken: "lk", ...voice }).session.endsAt).toBe(1794998400000);
+    // Malformed ICE servers are dropped, not used.
+    expect(parseSession({ session: { id: "s", embedToken: "end", secondsLeft: 60 }, participantToken: "t", voiceUrl: voice.voiceUrl, iceServers: [{ urls: 1 }, "x"] }).iceServers).toEqual([]);
   });
 
   test("rejects expired, malformed and unbounded session responses", () => {
@@ -76,6 +79,8 @@ describe("hosted widget input boundaries", () => {
       { session: { id: "s", embedToken: "end", secondsLeft: Infinity }, participantToken: "lk" },
       { session: { id: "s", embedToken: "end", secondsLeft: 60, endsAt: Infinity }, participantToken: "lk" },
       { session: { id: "s", embedToken: "end", secondsLeft: 120 }, participantToken: "" },
+      { session: { id: "s", embedToken: "end", secondsLeft: 120 }, participantToken: "t" },
+      { session: { id: "s", embedToken: "end", secondsLeft: 120 }, participantToken: "t", voiceUrl: "javascript:alert(1)" },
     ]) expect(() => parseSession(value)).toThrow();
   });
   test("uses a bounded server allowance independent of the device wall clock", () => {

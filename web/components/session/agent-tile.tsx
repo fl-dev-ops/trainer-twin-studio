@@ -1,13 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import { useVoiceAssistant } from "@livekit/components-react";
+import { useCallState } from "@/lib/voice-call-react";
 import { cn } from "@/lib/utils";
 import { NameWave } from "./name-wave";
 
-/** The trainer's tile. Render this only for an agent participant who is already in the room; the name is theirs. */
+/** The trainer's tile, inside a call (VoiceCallProvider). */
 export function AgentTile({ persona, name: displayName, photoUrl = null, compact = false }: { persona: string; name?: string; photoUrl?: string | null; compact?: boolean }) {
-  const { state } = useVoiceAssistant();
+  const { agent: state } = useCallState();
   const tone = state === "speaking" ? "speaking" : state === "thinking" ? "thinking" : "listening";
 
   const name = displayName?.trim() || persona.replaceAll("-", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()) || "Trainer";

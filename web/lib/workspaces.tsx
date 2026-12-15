@@ -13,7 +13,7 @@ import {
   parseAgentSurfaceMessage,
   type AgentSurface,
 } from "@/lib/agent-surface-events";
-import { Room, RoomEvent } from "livekit-client";
+import type { VoiceCall } from "@/lib/voice-client";
 
 const HANGUP_WAIT_MS = 25_000;
 /**
@@ -33,34 +33,27 @@ function runLimitMs(command: { tool: string; input: unknown }) {
   return command.tool === "surface" && action === "highlight_document" ? HIGHLIGHT_RUN_LIMIT_MS : COMMAND_RUN_LIMIT_MS;
 }
 
-/** Mute, tell the worker to finish the goodbye, and resolve when it has left or the wait runs out. */
-export function requestAgentExit(room: Room, speak: boolean): Promise<void> {
-  void room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
-  void room.localParticipant.publishData(
-    new TextEncoder().encode(JSON.stringify({ type: "end-call", speak })),
-    { reliable: true },
-  ).catch(() => {});
+/** Mute, tell the agent to finish the goodbye, and resolve when the call has ended or the wait runs out. */
+export function requestAgentExit(call: VoiceCall, speak: boolean): Promise<void> {
+  void call.setMic(false).catch(() => {});
+  call.send("end-call", { speak });
   return new Promise((resolve) => {
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      room.off(RoomEvent.DataReceived, onData);
-      room.off(RoomEvent.Disconnected, done);
+      stopListening();
+      stopWatching();
       resolve();
     };
-    const onData = (payload: Uint8Array) => {
-      try {
-        const data = JSON.parse(new TextDecoder().decode(payload)) as { type?: string };
-        if (data.type === "session-ended") done();
-      } catch {
-        // not our packet
-      }
-    };
+    const stopListening = call.listen((message) => {
+      if (message.type === "session-ended") done();
+    });
+    const stopWatching = call.subscribe(() => {
+      if (call.getSnapshot().state === "ended") done();
+    });
     const timer = setTimeout(done, HANGUP_WAIT_MS);
-    room.on(RoomEvent.DataReceived, onData);
-    room.on(RoomEvent.Disconnected, done);
   });
 }
 
@@ -90,7 +83,7 @@ const WorkspaceContext = createContext<
 
 export function useWorkspaceHandlers() {
   const register = useContext(WorkspaceContext);
-  if (!register) throw new Error("Workspace component is outside LiveKitWorkspaceProvider");
+  if (!register) throw new Error("Workspace component is outside WorkspaceProvider");
   return register;
 }
 
@@ -148,7 +141,7 @@ export function parseWorkspaceCommandSurface(command: {
 }
 
 
-export function LiveKitWorkspaceProvider({
+export function WorkspaceProvider({
   children,
   sessionId,
   runtimeToken,
@@ -318,4 +311,3 @@ export function LiveKitWorkspaceProvider({
   return <WorkspaceContext value={value}>{children}</WorkspaceContext>;
 }
 
-export const PipecatWorkspaceProvider = LiveKitWorkspaceProvider;

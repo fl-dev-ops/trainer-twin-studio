@@ -37,6 +37,7 @@ const nextConfig: NextConfig = {
     config.resolve.alias = {
       ...config.resolve.alias,
       "@shared": path.resolve(__dirname, "../shared"),
+      "@daily-co/daily-js": path.resolve(__dirname, "lib/daily-stub.ts"),
     };
     return config;
   },
@@ -44,6 +45,8 @@ const nextConfig: NextConfig = {
     root: path.resolve(__dirname, ".."),
     resolveAlias: {
       "@shared": path.resolve(__dirname, "../shared"),
+      // Pipecat's transport imports Daily only for a media manager our calls don't use (lib/daily-stub.ts).
+      "@daily-co/daily-js": path.resolve(__dirname, "lib/daily-stub.ts"),
     },
   },
 };

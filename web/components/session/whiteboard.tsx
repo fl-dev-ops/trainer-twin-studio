@@ -5,7 +5,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useWorkspaceHandlers } from "@/lib/livekit-workspaces";
+import { useWorkspaceHandlers } from "@/lib/workspaces";
 
 /**
  * Browser actions for reading, adding, clearing and highlighting canvas elements.

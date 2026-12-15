@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CodeViewer } from "@/components/session/code-viewer";
-import { useWorkspaceHandlers } from "@/lib/livekit-workspaces";
+import { useWorkspaceHandlers } from "@/lib/workspaces";
 import { cn } from "@/lib/utils";
 
 const CHOICE_RPC_METHOD = "workspace.choice";

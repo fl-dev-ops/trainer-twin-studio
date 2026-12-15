@@ -9,7 +9,7 @@ import type {
   CodeExecutionResult,
   SupportedCodeExecutionLanguage,
 } from "@/lib/code-execution";
-import { useWorkspaceHandlers } from "@/lib/livekit-workspaces";
+import { useWorkspaceHandlers } from "@/lib/workspaces";
 
 const CODE_RPC_METHOD = "workspace.code";
 const MAX_CODE_ANSWER_CHARS = 20_000;

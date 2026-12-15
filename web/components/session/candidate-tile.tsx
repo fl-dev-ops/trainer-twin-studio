@@ -1,24 +1,19 @@
 "use client";
 
-import { useIsSpeaking, useLocalParticipant, VideoTrack } from "@livekit/components-react";
-import { Track } from "livekit-client";
+import { LocalVideo, useCallState } from "@/lib/voice-call-react";
 import { MicOff, UserRound, VideoOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NameWave } from "./name-wave";
 
 /** Your own tile (V2 prototype): camera feed, or your initial on a dark card. */
 export function CandidateTile({ name, compact = false }: { name?: string; compact?: boolean }) {
-  const { isMicrophoneEnabled: micOn, isCameraEnabled: cameraOn, cameraTrack, localParticipant } = useLocalParticipant();
-  const isSpeaking = useIsSpeaking(localParticipant);
+  const { micOn, cameraOn, cameraTrack, userSpeaking: isSpeaking } = useCallState();
   const initial = name?.trim().charAt(0).toUpperCase();
 
   return (
     <div className="relative size-full overflow-hidden dark rounded-2xl bg-card text-white shadow-elevation-2">
       {cameraOn && cameraTrack ? (
-        <VideoTrack
-          trackRef={{ participant: localParticipant, publication: cameraTrack, source: Track.Source.Camera }}
-          className="absolute inset-0 size-full scale-x-[-1] object-cover"
-        />
+        <LocalVideo track={cameraTrack} className="absolute inset-0 size-full scale-x-[-1] object-cover" />
       ) : (
         <div aria-hidden className="grid size-full place-items-center">
           <span
