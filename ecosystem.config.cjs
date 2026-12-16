@@ -12,7 +12,7 @@ const { homedir } = require("node:os");
 // one up (README: "Billing (Meteroid) locally").
 const webhookTunnel = `${homedir()}/.cloudflared/trainertwin-dev-webhooks.yml`;
 
-const app = (name, cwd, script, args) => ({
+const app = (name, cwd, script, args, env = {}) => ({
   name,
   cwd: `${__dirname}/${cwd}`,
   script,
@@ -24,7 +24,7 @@ const app = (name, cwd, script, args) => ({
   error_file: `${__dirname}/logs/${name}.log`,
   merge_logs: true,
   log_date_format: "YYYY-MM-DD HH:mm:ss",
-  env: { FORCE_COLOR: "0" }, // plain text in the log files
+  env: { FORCE_COLOR: "0", ...env }, // plain text in the log files
 });
 
 module.exports = {
@@ -33,7 +33,7 @@ module.exports = {
     app("widgets", "widgets", "bun", "run playground"), // :43190
     app("copilot", "copilot", "bun", "run dev -- --port 2001 --no-ui"),
     app("chat", "chat", "bun", "run dev -- --port 2000 --no-ui"),
-    app("agent", "agent", "uv", "run src/agent.py dev"),
+    app("agent", "agent", "uv", "run python -m calls", { PYTHONPATH: "src" }), // Pipecat call server, :8080
     ...(existsSync(webhookTunnel)
       ? [{ ...app("dev-webhooks", ".", "cloudflared", `tunnel --no-autoupdate --config ${webhookTunnel} run`), autorestart: true }]
       : []),

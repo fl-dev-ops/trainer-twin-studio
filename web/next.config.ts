@@ -5,14 +5,16 @@ import "./env"; // Fail fast at build/dev startup if required env keys are missi
 
 import path from "path";
 
+const baseDomain = process.env.NEXT_PUBLIC_BASE_DOMAIN ?? "trainertwin.localhost";
+
 const nextConfig: NextConfig = {
   // The browser tests' dev server (e2e/) builds into its own folder, so it runs next to the normal one.
   distDir: process.env.NEXT_DIST_DIR || ".next",
   // Links and router calls are checked against the app's routes; dash/auth URLs go through lib/routes.ts (the proxy
   // serves app/dash at dash.<base>/ and app/auth at auth.<base>/, so their folder paths carry a prefix the URL doesn't).
   typedRoutes: true,
-  // Allow dev assets (HMR etc.) on the portless subdomains
-  allowedDevOrigins: ["trainertwin.localhost", "*.trainertwin.localhost"],
+  // Allow dev assets (HMR etc.) on the local domain's subdomains (portless *.trainertwin.localhost by default)
+  allowedDevOrigins: [baseDomain, `*.${baseDomain}`],
   experimental: {
     // Security-only upgrade reminders and the default policy for `next upgrade --agent`.
     agentUpgrade: "security",
