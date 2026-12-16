@@ -56,7 +56,7 @@ export class VoiceCall {
   private readonly mic = fakeTrack();
   private lastCaption = "";
   private snapshot: CallSnapshot = {
-    state: "idle", agent: "listening", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null,
+    state: "idle", room: { learner: "in", agent: "in" }, agent: "listening", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null,
     screenTrack: null, agentTrack: null, userSpeaking: false, audioBlocked: false, reconnecting: false,
   };
   private readonly driver: WidgetRoomDriver = {

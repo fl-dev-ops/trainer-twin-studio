@@ -15,7 +15,9 @@ export function useVoiceCall(): VoiceCall | null {
 }
 
 const IDLE: CallSnapshot = {
-  state: "idle", agent: "connecting", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null, screenTrack: null,
+  state: "idle",
+  room: { learner: "out", agent: "out" },
+  agent: "connecting", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null, screenTrack: null,
   agentTrack: null, userSpeaking: false, audioBlocked: false, reconnecting: false,
 };
 const nothing = () => () => {};

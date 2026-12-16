@@ -954,7 +954,12 @@ export function SessionView({
     return (
       <main className="grid h-dvh w-dvw place-items-center bg-panel text-foreground">
         <div role="status" className="flex items-center gap-3 text-sm text-muted-foreground">
-          <LoaderCircle aria-hidden className="size-5 motion-safe:animate-spin" /> Connecting to the session…
+          <LoaderCircle aria-hidden className="size-5 motion-safe:animate-spin" />{" "}
+          {callState.room.learner === "out"
+            ? "Connecting to the session…"
+            : callState.room.agent === "in"
+              ? `${trainerName || "Your trainer"} joined`
+              : `You're in. ${trainerName || "Your trainer"} is joining…`}
         </div>
       </main>
     );

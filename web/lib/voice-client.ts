@@ -25,8 +25,12 @@ export type CallLaunch = { voiceUrl: string; participantToken: string; iceServer
 /** The agent, as the page shows it: what it is doing now. */
 export type AgentState = "connecting" | "listening" | "thinking" | "speaking";
 
+/** Who is in the call's room (agent/src/calls/room.py): the learner joins first, then the agent is sent in. */
+export type RoomState = { learner: "out" | "in"; agent: "out" | "joining" | "in" };
+
 export type CallSnapshot = {
   state: "idle" | "connecting" | "connected" | "ended";
+  room: RoomState;
   agent: AgentState;
   micOn: boolean;
   cameraOn: boolean;
@@ -42,6 +46,23 @@ export type CallSnapshot = {
   /** The network dropped; the call is being joined again. */
   reconnecting: boolean;
 };
+
+/** The room after one of its events; null for any other message. */
+export function roomAfter(room: RoomState, message: Record<string, unknown>): RoomState | null {
+  if (message.type !== "room") return null;
+  switch (message.event) {
+    case "learner.joined":
+      return { ...room, learner: "in" };
+    case "agent.dispatched":
+      return { ...room, agent: "joining" };
+    case "agent.joined":
+      return { ...room, agent: "in" };
+    case "learner.left":
+      return { learner: "out", agent: "out" }; // the agent leaves with the learner's connection
+    default:
+      return null;
+  }
+}
 
 export type CallHandlers = {
   /** Every message the agent sends: transcript, session-ended, session-moved, latency, whiteboard and screen replies. */
@@ -317,7 +338,7 @@ export class VoiceCall {
   private readonly client: PipecatClient;
   private readonly audio: HTMLAudioElement | null;
   private snapshot: CallSnapshot = {
-    state: "idle", agent: "connecting", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null, screenTrack: null,
+    state: "idle", room: { learner: "out", agent: "out" }, agent: "connecting", micOn: false, cameraOn: false, micTrack: null, cameraTrack: null, screenTrack: null,
     agentTrack: null, userSpeaking: false, audioBlocked: false, reconnecting: false,
   };
   private readonly listeners = new Set<() => void>();
@@ -343,6 +364,8 @@ export class VoiceCall {
         onTransportStateChanged: (state) => this.transportState(state),
         onServerMessage: (data) => {
           if (!data || typeof data !== "object") return;
+          const room = roomAfter(this.snapshot.room, data as Record<string, unknown>);
+          if (room) this.update({ room });
           this.handlers.onMessage?.(data as Record<string, unknown>);
           for (const listener of this.messageListeners) listener(data as Record<string, unknown>);
         },
@@ -396,7 +419,7 @@ export class VoiceCall {
 
   async connect(launch: CallLaunch) {
     this.leaving = false; // a screen mounted twice (React's development check) left once before connecting
-    this.update({ state: "connecting" });
+    this.update({ state: "connecting", room: { learner: "out", agent: "out" } });
     try {
       await this.client.connect({
         webrtcRequestParams: {

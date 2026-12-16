@@ -38,6 +38,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
+from pipecat.processors.frameworks.rtvi.models import ServerMessage
 from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import TransportParams
@@ -52,6 +53,7 @@ from pipecat.workers.runner import WorkerRunner
 from calls.answers import SUBMISSION_PREFIX, CodeParts, Whiteboards, multiple_choice
 from calls.recording import CallRecording
 from calls.recording import enabled as recording_enabled
+from calls.room import Room, dispatch_rule
 from calls.rules import (
     GOODBYE_LEAD_SECONDS,
     SILENCE_CUTOFF_SECONDS,
@@ -87,6 +89,25 @@ BRAIN_FAILED_LINE = "Sorry, I lost you for a second there. Could you say that ag
 BRAIN_GAVE_UP_LINE = "Sorry, I'm having trouble on my side. Let's try this again in a little while."
 BRAIN_FAILURES_TO_END = 3  # in a row; LiveKit's session also closes after three
 BRAIN_ERROR_BURST_SECONDS = 3.0  # errors this close together are one failure
+
+
+async def connection_state(connection: SmallWebRTCConnection, wanted: set[str]) -> str:
+    """Waits until the peer connection reaches one of these states (aiortc's, seen before Pipecat attaches)."""
+    pc = connection.pc
+    if pc.connectionState in wanted:
+        return pc.connectionState
+    reached = asyncio.Event()
+
+    def changed() -> None:
+        if pc.connectionState in wanted:
+            reached.set()
+
+    pc.on("connectionstatechange", changed)
+    try:
+        await reached.wait()
+    finally:
+        pc.remove_listener("connectionstatechange", changed)
+    return pc.connectionState
 
 
 async def let_go(connection: SmallWebRTCConnection, session_id: str) -> None:
@@ -198,6 +219,13 @@ class Call:
         self._learner_speaking = False
         self._learner_started_at: float | None = None
         self._recording = CallRecording(settings) if recording_enabled() else None
+        # The room (calls.room): its events in order, and the dispatcher that sends the agent in.
+        self.room = Room(settings.session_id)
+        self._rule = dispatch_rule()
+        self._present: SmallWebRTCConnection | None = None  # the learner's connection in the room
+        self._agent_sent: asyncio.Event | None = None  # set by the dispatcher, for the present connection
+        self.room.on("learner.joined", self._dispatch)
+        self.room.on("*", self._tell_room)
         self._start = StartTiming()
         self._screen = None if settings.anonymous else ScreenFeedbackRuntime(
             name=settings.session_id,
@@ -223,6 +251,7 @@ class Call:
         """Lasts until the call is over, through any number of connections."""
         if self.settings.anonymous and not self.seconds_left():
             raise ValueError("A public call needs a deadline in the future")
+        await self.room.emit("room.created")
         if self.seconds_left() is not None:
             self._spawn(self._end_at_deadline())
         if self._usage is not None:
@@ -251,12 +280,14 @@ class Call:
             if worker is not None:
                 await self._tell_browser({"type": "session-moved"})
                 await self._disconnected(worker)
+            elif previous is not None:
+                previous.cancel()  # still in the room without the agent: the new page takes its place
             if previous is not None:
                 await asyncio.gather(previous, return_exceptions=True)
             if self._over.is_set():
                 await connection.disconnect()
                 return
-            self._connection = asyncio.create_task(self._serve(connection))
+            self._connection = asyncio.create_task(self._attend(connection))
             self._connection.add_done_callback(self._connection_over)
 
     def _connection_over(self, finished: asyncio.Task[None]) -> None:
@@ -293,6 +324,45 @@ class Call:
     async def _wait_for_learner(self, seconds: float, reason: str) -> None:
         await asyncio.sleep(seconds)
         await self._finish("ABANDONED", reason)
+
+    async def _attend(self, connection: SmallWebRTCConnection) -> None:
+        """One learner connection in the room: the learner joins, the dispatcher sends the agent in, and the agent
+        leaves with them. Pipecat holds the page's messages (its client-ready) until the agent attaches."""
+        self._present, self._agent_sent, joined, served = connection, asyncio.Event(), False, False
+        try:
+            if await connection_state(connection, {"connected", "failed", "closed"}) != "connected":
+                return
+            joined = True
+            await self.room.emit("learner.joined")
+            left = asyncio.ensure_future(connection_state(connection, {"failed", "closed"}))
+            sent = asyncio.ensure_future(self._agent_sent.wait())
+            try:
+                await asyncio.wait({left, sent}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                left.cancel()
+                sent.cancel()
+            if not self._agent_sent.is_set():
+                return
+            served = True
+            await self._serve(connection)
+        finally:
+            if self._present is connection:
+                self._present = self._agent_sent = None
+            if not served:
+                await let_go(connection, self.settings.session_id)
+            if joined:
+                await self.room.emit("learner.left")
+
+    async def _dispatch(self, _record: dict[str, Any]) -> None:
+        """The dispatch rule (AGENT_DISPATCH). after-learner: the agent joins as soon as the learner is in."""
+        if self._rule == "after-learner" and self._agent_sent is not None and not self._agent_sent.is_set():
+            await self.room.emit("agent.dispatched", rule=self._rule)
+            self._agent_sent.set()
+
+    async def _tell_room(self, record: dict[str, Any]) -> None:
+        """Every room event to the page, straight on the connection: it arrives before the agent is in."""
+        if self._present is not None:
+            self._present.send_app_message(ServerMessage(data={"type": "room", **record}).model_dump(exclude_none=True))
 
     async def _serve(self, connection: SmallWebRTCConnection) -> None:
         """One connection, from its pipeline's start to its end."""
@@ -390,6 +460,10 @@ class Call:
                 await asyncio.sleep(0.2)
 
     def _bind(self, transport, worker, llm, users, assistants, speech, latency) -> None:
+        @worker.event_handler("on_pipeline_started")
+        async def on_started(_worker, _frame):
+            await self.room.emit("agent.joined")
+
         @transport.event_handler("on_client_connected")
         async def on_connected(_transport, _client):
             await self._connected()
@@ -643,6 +717,8 @@ class Call:
         timing = self._start.first_word(time.monotonic())
         if timing is None:
             return
+        self._spawn(self.room.notify(self.room.mark("agent.first_word")))
+        timing.update(self.room.steps())
         line = {"sessionId": self.settings.session_id, **timing}
         logger.info("[voice-start] {}", json.dumps(line))
         record_start(self.settings, timing)
