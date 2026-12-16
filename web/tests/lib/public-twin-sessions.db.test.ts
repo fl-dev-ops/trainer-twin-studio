@@ -198,7 +198,14 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
     expect(await db.interviewSession.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: "abandoned", endedAt: expect.any(Date) });
     expect(await db.minuteLedger.count({ where: { sessionId: row.id } })).toBe(1);
   });
-  test.each(["null-owner", "mixed-owner", "roleplay", "chat", "no-charge", "missing-allowance", "missing-ip", "context", "over-limit"])("database rejects %s anonymous shape", async (shape) => {
+  test("a public call lasts as long as the twin's setting, past five minutes", async () => {
+    bot = (await setTwinPublic(f, { publicAccess: { enabled: true, maxSeconds: 1800 } }))!;
+    await fundOrg({ orgId: f.org.id, minutes: 40 });
+    const result = await startPublicTwinSession(input());
+    expect(await db.interviewSession.findUniqueOrThrow({ where: { id: result.session.id } })).toMatchObject({ allowedSeconds: 1800 });
+    expect(result.session.secondsLeft).toBeGreaterThan(1790);
+  });
+  test.each(["null-owner", "mixed-owner", "roleplay", "chat", "no-charge", "missing-allowance", "missing-ip", "context", "no-length"])("database rejects %s anonymous shape", async (shape) => {
     const fields: Parameters<MinutesFixture["session"]>[0] = {
       ...(shape === "null-owner" ? { anonymousId: null, anonymousName: null, anonymousIpHash: null } : {}),
       ...(shape === "mixed-owner" ? { userId: f.trainer.id } : {}),
@@ -208,7 +215,7 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
       ...(shape === "missing-allowance" ? { allowedSeconds: null } : {}),
       ...(shape === "missing-ip" ? { anonymousIpHash: null } : {}),
       ...(shape === "context" ? { contextId: "unowned-document" } : {}),
-      ...(shape === "over-limit" ? { allowedSeconds: 301 } : {}),
+      ...(shape === "no-length" ? { allowedSeconds: 0 } : {}),
     };
     await expect(seed(fields)).rejects.toThrow();
     expect(await db.interviewSession.count({ where: { orgId: f.org.id } })).toBe(0);

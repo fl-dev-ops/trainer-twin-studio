@@ -284,3 +284,7 @@ production before this,** because 1080p video is required.
 - **Public call start cap raised for testing (2026-12-16).** `PUBLIC_STARTS_PER_HOUR` 3 -> 50 in
   `web/lib/public-twin-sessions.ts` (Surya, while testing the widget). Above the org's 30 an hour, so the org cap
   decides. Decide before merging to `v2`: keep, restore 3, or make it a setting.
+- **`v2` bug found while testing the widget (2026-12-16): public calls longer than 5 minutes fail.** Studio offers
+  5-30 minutes, but the `session_owner_kind` check caps anonymous sessions at 300 s, so every widget/public start for
+  a twin set longer returns 500. Fixed here by migration `20261216130000_public_call_length_from_settings`; it should
+  go to `v2` as its own fix (production is likely affected now).
