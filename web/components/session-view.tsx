@@ -433,11 +433,11 @@ export function SessionView({
       } catch (micError) {
         console.error("Could not apply microphone choice:", micError);
       }
-      try {
-        await room.setCamera(prejoinMedia.cameraEnabled, prejoinMedia.cameraDeviceId);
-      } catch (cameraError) {
+      // The camera starts alongside the opening: turning it on took ~1.4 s, and the agent needs only the mic (so the
+      // learner can answer and interrupt) before it speaks.
+      room.setCamera(prejoinMedia.cameraEnabled, prejoinMedia.cameraDeviceId).catch((cameraError: unknown) => {
         console.error("Could not apply camera choice:", cameraError);
-      }
+      });
       if (!room.send("begin-opening")) console.error("Could not release agent opening: the call is not connected");
     })();
   }, [room, connected, agentRoomName, ended, launched, introSrc, introDone, prejoinMedia]);

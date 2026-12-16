@@ -92,6 +92,12 @@ class Worker:
             logger.opt(exception=error).error("Could not {} the call", message.get("do"))
             self.send({"id": message["id"], "error": "The call could not be connected", "status": 400})
 
+    async def _add_candidates(self, request: SmallWebRTCPatchRequest) -> None:
+        try:
+            await self._handler.handle_patch_request(request)
+        except Exception as error:  # a candidate for a connection that is already gone
+            logger.debug("Could not add network candidates: {}", error)
+
     async def _do(self, message: dict[str, Any]) -> Any:
         call = self._call
         if call is None:
@@ -99,8 +105,12 @@ class Worker:
         if message["do"] == "offer":
             return await self._handler.handle_web_request(SmallWebRTCRequest(**message["request"]), call.join)
         if message["do"] == "candidates":
+            # Answered at once: Pipecat's browser transport waits for this answer before it says it is ready, and
+            # aiortc looks up each hidden (mDNS .local) address in turn, up to 1 s each, which never succeeds across
+            # networks (a Chrome on Tailscale sent 64 in one batch: 8 s before the call could start).
             candidates = [IceCandidate(**item) for item in message["candidates"]]
-            await self._handler.handle_patch_request(SmallWebRTCPatchRequest(pc_id=message["pc_id"], candidates=candidates))
+            request = SmallWebRTCPatchRequest(pc_id=message["pc_id"], candidates=candidates)
+            self._keep(asyncio.create_task(self._add_candidates(request)))
             return True
         if message["do"] == "end":
             self._keep(asyncio.create_task(call.end_after_goodbye()))

@@ -398,3 +398,23 @@ async def test_stun_is_asked_only_from_the_default_route(monkeypatch):
     with pytest.raises(ConnectionError):
         await ice._server_reflexive_candidate(on("100.64.0.7"), ("stun", 3478))  # Tailscale: never answers
     assert asked == ["192.168.1.5"]
+
+
+async def test_network_candidates_are_answered_before_they_are_looked_up():
+    import asyncio
+
+    from calls.worker import Worker
+
+    worker = Worker(None, None)  # type: ignore[arg-type]
+    worker._call = object()  # type: ignore[assignment]
+    added = asyncio.Event()
+
+    async def slow_lookup(request):
+        await asyncio.sleep(0.5)  # like aiortc resolving hidden .local addresses, one by one
+        added.set()
+
+    worker._handler.handle_patch_request = slow_lookup  # type: ignore[method-assign]
+    candidate = {"candidate": "candidate:1 1 udp 1 x.local 5000 typ host", "sdp_mid": "0", "sdp_mline_index": 0}
+    answer = await asyncio.wait_for(worker._do({"do": "candidates", "pc_id": "pc", "candidates": [candidate]}), 0.1)
+    assert answer is True and not added.is_set()
+    await asyncio.wait_for(added.wait(), 2)

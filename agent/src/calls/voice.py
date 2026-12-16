@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import AsyncGenerator
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from loguru import logger
-from pipecat.frames.frames import ErrorFrame, Frame, TTSAudioRawFrame
+from pipecat.frames.frames import ErrorFrame, Frame, StartFrame, TTSAudioRawFrame
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.utils.tracing.service_decorators import traced_tts
@@ -54,13 +55,30 @@ class VoxCPM2Voice(TTSService):
         self.fallback_voice = fallback_voice
         self.api_key = api_key
         self._http: aiohttp.ClientSession | None = None
+        self._warming: asyncio.Task[None] | None = None
         # Per reply: when its first audio came, and how many seconds of it have come since.
         self._replies: dict[str, tuple[float, float]] = {}
 
     def can_generate_metrics(self) -> bool:
         return True
 
+    async def start(self, frame: StartFrame) -> None:
+        await super().start(frame)
+        self._warming = asyncio.create_task(self._warm())
+
+    async def _warm(self) -> None:
+        """Opens the connection while the call connects: the first request on a new one took ~1 s longer (1.7 s
+        against 0.7 s to the first sound), and that request is the opening line. Any answer will do."""
+        parts = urlsplit(self.endpoint)
+        try:
+            async with self._session().get(f"{parts.scheme}://{parts.netloc}/health") as response:
+                await response.read()
+        except (aiohttp.ClientError, TimeoutError) as error:
+            logger.debug("Could not warm the voice connection: {}", error)
+
     async def cleanup(self) -> None:
+        if self._warming is not None:
+            self._warming.cancel()
         await super().cleanup()
         if self._http is not None:
             await self._http.close()
@@ -68,7 +86,11 @@ class VoxCPM2Voice(TTSService):
 
     def _session(self) -> aiohttp.ClientSession:
         if self._http is None or self._http.closed:
-            self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60, sock_connect=10))
+            self._http = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=60, sock_connect=10),
+                # kept open past a countdown or a scenario intro, so the warmed connection is still there
+                connector=aiohttp.TCPConnector(keepalive_timeout=120),
+            )
         return self._http
 
     def _sentence_starts(self, context_id: str) -> float:
