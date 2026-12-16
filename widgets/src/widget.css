@@ -137,6 +137,8 @@ p, h2 { margin: 0; }
 /* The side slot clips its overflow while it animates open, so its buttons draw their focus ring inside the circle. */
 .tt-side-button:focus-visible { outline: 2px solid #0a0a0a; outline-offset: -4px; }
 .tt-side-submit:focus-visible { outline-color: #fafafa; outline-offset: -5px; }
+/* No ring after a click or tap, when the widget moves focus to the next button itself; keyboard users keep theirs. */
+[data-input="pointer"] :is(button, input, [tabindex]):focus-visible { outline: none; }
 .tt-input {
   min-width: 0; border: 0; padding: 0 18px; background: transparent; color: #0a0a0a;
   font-size: 15px; font-weight: 500; line-height: 20px; cursor: text;

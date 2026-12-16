@@ -146,6 +146,25 @@ export function readLimitMemory(value: string | null, now: number): { until: num
   }
 }
 
+/**
+ * Keeps `data-input` on the widget root: "pointer" after a click or tap, "keyboard" after a key. The widget moves focus
+ * itself when its screen changes (to the next button), and Safari then draws the focus ring even after a click; the
+ * stylesheet hides rings while the learner uses a pointer. Keyboard users keep them. Returns the cleanup.
+ */
+export function trackInputKind(doc: Document, root: HTMLElement) {
+  root.dataset.input = "keyboard"; // until a click: someone who tabbed into the widget sees where they are
+  const pointer = () => { root.dataset.input = "pointer"; };
+  const key = (event: KeyboardEvent) => {
+    if (!event.metaKey && !event.ctrlKey && !event.altKey) root.dataset.input = "keyboard";
+  };
+  doc.addEventListener("pointerdown", pointer, true);
+  doc.addEventListener("keydown", key, true);
+  return () => {
+    doc.removeEventListener("pointerdown", pointer, true);
+    doc.removeEventListener("keydown", key, true);
+  };
+}
+
 export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview) {
   let phase: WidgetPhase = "ready";
   let agentState: AgentState = "listening";
@@ -196,6 +215,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     controls: createRef(), name: createRef(), end: createRef(), retry: createRef(), notice: createRef(), error: createRef(),
   };
   const view = createRoot(root);
+  const stopTrackingInput = trackInputKind(document, root);
   const channels = [1, 3, 5].map((offset) => {
     const channel = Number.parseInt(config.accentColor.slice(offset, offset + 2), 16) / 255;
     return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
@@ -768,6 +788,7 @@ export function mount(root: HTMLElement, config: Config, preview?: WidgetPreview
     window.removeEventListener("pageshow", ready);
     window.removeEventListener("pagehide", destroy);
     document.removeEventListener("visibilitychange", visibility);
+    stopTrackingInput();
     stopWaves?.();
     stopWaves = undefined;
     void finish(true);

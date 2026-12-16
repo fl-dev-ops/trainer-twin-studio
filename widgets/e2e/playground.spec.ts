@@ -85,6 +85,25 @@ test("launcher preview runs the real loader and opens a simulated widget", async
   await expect(hosted.getByRole("textbox", { name: "Your name" })).toHaveValue("Jordan");
 });
 
+test("focus the widget moves after a click shows no ring; Tab shows it again", async ({ page }) => {
+  await page.goto("/playground");
+  await page.getByRole("button", { name: "Button", exact: true }).click();
+  await page.locator("#state-preview").scrollIntoViewIfNeeded();
+  const hosted = page.frameLocator("#state-preview").frameLocator(embedFrame);
+  const launcher = hosted.getByRole("button", { name: "Talk to my AI twin" });
+  await launcher.click();
+  const name = hosted.getByRole("textbox", { name: "Your name" });
+  await name.fill("Jordan");
+  await hosted.getByRole("button", { name: "Start call", exact: true }).click();
+  await hosted.getByRole("button", { name: "End call" }).click();
+  await expect(launcher).toBeFocused(); // moved there by the widget, after a click
+  await expect(launcher).toHaveCSS("outline-style", "none");
+  await launcher.press("Tab"); // the learner moves on with the keyboard: the next button shows its ring
+  const changeName = hosted.getByRole("button", { name: "Change your name" });
+  await expect(changeName).toBeFocused();
+  await expect(changeName).toHaveCSS("outline-style", "solid");
+});
+
 test("paste a floating snippet, remove and reload without executing pasted HTML", async ({ page }) => {
   await page.goto("/playground");
   await expect(page.locator("#origin")).toHaveText("http://127.0.0.1:43181");
