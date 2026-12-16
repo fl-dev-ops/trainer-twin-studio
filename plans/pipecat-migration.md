@@ -273,3 +273,11 @@ production before this,** because 1080p video is required.
 
 - Before phase 5: a server (region, CPU, memory) and a domain for the agent.
 - Before production: the demo site must change too, because `/api/v1/sessions` returns LiveKit connection details.
+
+### Follow-ups to circle back to
+
+- **Renegotiation on the agent's late join (event-based room trial, 2026-12-16).** When the agent attaches to a
+  learner connection that is already up, Pipecat's `SmallWebRTCConnection.connect()` asks the browser to renegotiate
+  (a second offer/answer, so video restarts on a key frame). We use no camera video and read screen frames ourselves,
+  so it is likely unneeded. It cost one session 1.3 s (it landed while the page turned the mic on, before the opening's
+  release); in another it finished before the agent joined and cost nothing. Decision: leave it for now (Surya).
