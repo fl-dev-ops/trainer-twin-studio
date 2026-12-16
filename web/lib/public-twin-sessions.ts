@@ -17,8 +17,11 @@ import { publicCallDeadline } from "@/workflows/public-call-deadline";
 import { assertWidgetAccess } from "@/lib/widget-access";
 import { widgetCredentialInvalid } from "@/lib/widget-tokens";
 
-export const PUBLIC_STARTS_PER_HOUR = 3;
+/** Per visitor (or IP). Raised from 3 for testing (2026-12-16); above the org's cap, so that one decides. */
+export const PUBLIC_STARTS_PER_HOUR = 50;
 export const PUBLIC_ORG_STARTS_PER_HOUR = 30;
+/** The hourly starts one visitor actually gets: whichever cap is reached first. */
+export const PUBLIC_VISITOR_STARTS_PER_HOUR = Math.min(PUBLIC_STARTS_PER_HOUR, PUBLIC_ORG_STARTS_PER_HOUR);
 export const PUBLIC_ORG_CONCURRENT_CALLS = 5;
 
 export const publicCallRefusals = {

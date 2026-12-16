@@ -9,7 +9,7 @@ import { POST as webhook } from "@/app/api/sessions/webhook/route";
 import { BASE_DOMAIN } from "@/lib/base-domain";
 import { browserToken, runtimeToken } from "@/lib/interview-sessions";
 import { publicIpHash } from "@/lib/public-twin-request";
-import { startPublicTwinSession } from "@/lib/public-twin-sessions";
+import { PUBLIC_VISITOR_STARTS_PER_HOUR, startPublicTwinSession } from "@/lib/public-twin-sessions";
 import { expirePublicCall } from "@/workflows/steps/public-call-deadline";
 import { readWidgetGrant, readWidgetVisitor, widgetEndToken, widgetStartGrant, WIDGET_GRANT_SECONDS } from "@/lib/widget-tokens";
 import { fundOrg, availableOrgSeconds } from "../setup/meteroid";
@@ -294,13 +294,13 @@ describe.skipIf(!localMinutesDb)("widget cookieless lifecycle (real database)", 
   });
   test("public_call_limit: widget and public-page service share hourly IP starts across origins", async () => {
     const ipHash = publicIpHash(f.org.id, new Headers());
-    for (let i = 0; i < 3; i++) {
-      const opened = await startPublicTwinSession({ orgId: f.org.id, agentId: bot.id, visitorId: String(i).repeat(64), ipHash, name: "Public page visitor" });
+    for (let i = 0; i < PUBLIC_VISITOR_STARTS_PER_HOUR; i++) {
+      const opened = await startPublicTwinSession({ orgId: f.org.id, agentId: bot.id, visitorId: String(i).padStart(64, "0"), ipHash, name: "Public page visitor" });
       await db.interviewSession.update({ where: { id: opened.session.id }, data: { status: "failed", endedAt: new Date(), runtimeTokenHash: null } });
     }
     const credentials = await grant(secondParent);
     await refusal(await launch(credentials.grant), 429, "public_call_limit");
-    expect(await db.interviewSession.count({ where: { orgId: f.org.id } })).toBe(3);
+    expect(await db.interviewSession.count({ where: { orgId: f.org.id } })).toBe(PUBLIC_VISITOR_STARTS_PER_HOUR);
   });
   test("concurrent distinct widget origins cannot reserve beyond shared org budget", async () => {
     await fundOrg({ orgId: f.org.id, minutes: -5 });

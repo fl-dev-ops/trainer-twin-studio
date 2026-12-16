@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import * as workflow from "workflow/api";
 import * as voiceCalls from "@/lib/voice";
-import { startPublicTwinSession, endPublicTwinSession } from "@/lib/public-twin-sessions";
+import { startPublicTwinSession, endPublicTwinSession, PUBLIC_VISITOR_STARTS_PER_HOUR } from "@/lib/public-twin-sessions";
 import { authorizeBrowserSession, authorizeRuntimeSession, browserToken, runtimeToken, tokenHash, finalizeInterviewSession } from "@/lib/interview-sessions";
 import { expirePublicCall } from "@/workflows/steps/public-call-deadline";
 import { enqueueWorkspaceCommand } from "@/lib/workspace-commands";
@@ -113,10 +113,10 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected").map((r) => r.reason.code)).toEqual(["public_call_busy", "public_call_busy", "public_call_busy"]);
   });
-  test.each(["visitor", "ip"])("three recent starts exhaust the %s hourly bucket", async (bucket) => {
+  test.each(["visitor", "ip"])("the hourly starts exhaust the %s bucket", async (bucket) => {
     await fundOrg({ orgId: f.org.id, minutes: 20 });
     const request = input();
-    for (let n = 0; n < 3; n++) await seed({ status: "failed", endedAt: new Date(), ...(bucket === "visitor" ? { anonymousId: request.visitorId } : { anonymousIpHash: request.ipHash }) });
+    for (let n = 0; n < PUBLIC_VISITOR_STARTS_PER_HOUR; n++) await seed({ status: "failed", endedAt: new Date(), ...(bucket === "visitor" ? { anonymousId: request.visitorId } : { anonymousIpHash: request.ipHash }) });
     await expect(startPublicTwinSession(request)).rejects.toMatchObject({ code: "public_call_limit", status: 429 });
   });
   test.each(["hourly", "concurrent"])("org %s quota applies across distinct visitors", async (quota) => {
@@ -140,7 +140,7 @@ describe.skipIf(!localMinutesDb)("public twin lifecycle (real database)", () => 
   test("parallel starts cannot race the final per-IP hourly slot using new visitor identities", async () => {
     await fundOrg({ orgId: f.org.id, minutes: 20 });
     const ip = "shared-ip";
-    for (let n = 0; n < 2; n++) await seed({ anonymousIpHash: hash(ip), status: "failed", endedAt: new Date() });
+    for (let n = 0; n < PUBLIC_VISITOR_STARTS_PER_HOUR - 1; n++) await seed({ anonymousIpHash: hash(ip), status: "failed", endedAt: new Date() });
     const results = await Promise.allSettled(Array.from({ length: 4 }, () => startPublicTwinSession(input(randomUUID(), ip))));
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected").map((r) => r.reason.code)).toEqual(Array(3).fill("public_call_limit"));

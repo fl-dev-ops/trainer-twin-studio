@@ -281,3 +281,6 @@ production before this,** because 1080p video is required.
   (a second offer/answer, so video restarts on a key frame). We use no camera video and read screen frames ourselves,
   so it is likely unneeded. It cost one session 1.3 s (it landed while the page turned the mic on, before the opening's
   release); in another it finished before the agent joined and cost nothing. Decision: leave it for now (Surya).
+- **Public call start cap raised for testing (2026-12-16).** `PUBLIC_STARTS_PER_HOUR` 3 -> 50 in
+  `web/lib/public-twin-sessions.ts` (Surya, while testing the widget). Above the org's 30 an hour, so the org cap
+  decides. Decide before merging to `v2`: keep, restore 3, or make it a setting.
