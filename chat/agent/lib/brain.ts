@@ -453,7 +453,7 @@ export function formatTwinSession(
   const access = fillTemplate(inline ? TWIN_PLAYBOOKS_INLINE_PROMPT : TWIN_PLAYBOOKS_SKILLS_PROMPT, { TRAINER: who });
   // A twin with its own name ("Johnny") introduces itself by it; it still advises with the trainer's judgment.
   const ownName = twin.name
-    ? `\n\nYour name is ${twin.name}: you are ${who}'s AI twin, called ${twin.name}. Whenever you introduce yourself or are asked who you are, say "I'm ${twin.name}", never that you are ${who} or ${who}'s twin. In your opening greeting, introduce yourself as ${twin.name}.`
+    ? `\n\nYour name is ${twin.name}: you are ${who}'s AI twin, called ${twin.name}. Whenever you introduce yourself or are asked who you are, say "I'm ${twin.name}", never that you are ${who} or ${who}'s twin. On [OPENING], introduce yourself as ${twin.name}; never introduce yourself in a reply to the learner's message.`
     : "";
   const contract = fillTemplate(TWIN_PROMPT, { TRAINER: who, DECLINE: decline, PLAYBOOK_ACCESS: access, TWIN_NAME: ownName });
   const calibration = specs.calibration ? `\n\n${fillTemplate(TWIN_CALIBRATION_PROMPT, { TRAINER: who })}` : "";

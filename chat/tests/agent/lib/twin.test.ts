@@ -59,7 +59,7 @@ describe("a twin with its own name", () => {
     const prompt = formatSessionSpec(specs);
     assert.ok(prompt.includes("You are Daniele Ponzo's twin"));
     assert.ok(prompt.includes(`say "I'm Johnny"`));
-    assert.ok(prompt.includes("In your opening greeting, introduce yourself as Johnny."));
+    assert.ok(prompt.includes("On [OPENING], introduce yourself as Johnny; never introduce yourself in a reply to the learner's message."));
     assert.ok(prompt.includes("please ask the real Daniele."));
     const unnamed = formatSessionSpec({ ...specs, twin: { ...specs.twin!, name: undefined } } as SessionSpecs);
     assert.ok(!unnamed.includes("Your name is"));
