@@ -847,6 +847,9 @@ export function SessionView({
 
   const title = scenarioName ?? agentNames[agent] ?? agent.replaceAll("-", " ");
   // Who answers: the session's persona once the call has started. Before that, a role play names nobody: the default persona is not who will answer.
+  // In the room as soon as the learner's connection is up (calls.room learner.joined); the agent's tile appears when
+  // it joins (connected: the agent is ready), like a second person arriving in a meeting.
+  const inRoom = connected || callState.room.learner === "in";
   const trainerName = agentRoomName || sessionPersona?.name || (!agentPersonaPools[agent] ? agentPersonaNames[agent] : "") || "";
 
   if (sessionCode && !prejoinComplete) {
@@ -950,16 +953,11 @@ export function SessionView({
     );
   }
 
-  if (!error && !connected && (launched || (sessionCode && prejoinComplete && (!isContextRequired || contextIds.length > 0)))) {
+  if (!error && !inRoom && (launched || (sessionCode && prejoinComplete && (!isContextRequired || contextIds.length > 0)))) {
     return (
       <main className="grid h-dvh w-dvw place-items-center bg-panel text-foreground">
         <div role="status" className="flex items-center gap-3 text-sm text-muted-foreground">
-          <LoaderCircle aria-hidden className="size-5 motion-safe:animate-spin" />{" "}
-          {callState.room.learner === "out"
-            ? "Connecting to the session…"
-            : callState.room.agent === "in"
-              ? `${trainerName || "Your trainer"} joined`
-              : `You're in. ${trainerName || "Your trainer"} is joining…`}
+          <LoaderCircle aria-hidden className="size-5 motion-safe:animate-spin" /> Connecting to the session…
         </div>
       </main>
     );
@@ -1314,7 +1312,7 @@ export function SessionView({
                         <AgentTile persona={sessionPersona?.slug ?? ""} name={agentRoomName || sessionPersona?.name} photoUrl={sessionPersona?.photoUrl ?? null} compact={surface !== null} />
                       </motion.div>
                     ) : null}
-                    {connected && (
+                    {inRoom && (
                       <motion.div
                         key="candidate"
                         {...tileMotion}
