@@ -377,3 +377,24 @@ async def test_a_connection_that_never_closes_does_not_hold_the_call(monkeypatch
             await asyncio.Event().wait()  # like aiortc's close after Pipecat's connect timeout
 
     await asyncio.wait_for(call_module.let_go(Stuck(), "call-1"), 1)
+
+
+async def test_stun_is_asked_only_from_the_default_route(monkeypatch):
+    from types import SimpleNamespace
+
+    from calls import ice
+
+    asked = []
+
+    async def original(protocol, server):
+        asked.append(protocol.local_candidate.host)
+        return "srflx"
+
+    monkeypatch.setattr(ice, "_original", original)
+    monkeypatch.setattr(ice, "default_route_address", lambda: "192.168.1.5")
+    on = lambda host: SimpleNamespace(local_candidate=SimpleNamespace(host=host))  # noqa: E731
+
+    assert await ice._server_reflexive_candidate(on("192.168.1.5"), ("stun", 3478)) == "srflx"
+    with pytest.raises(ConnectionError):
+        await ice._server_reflexive_candidate(on("100.64.0.7"), ("stun", 3478))  # Tailscale: never answers
+    assert asked == ["192.168.1.5"]

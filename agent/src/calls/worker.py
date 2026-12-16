@@ -23,11 +23,14 @@ from pipecat.transports.smallwebrtc.request_handler import (
 )
 
 from calls.call import Call
+from calls.ice import ask_stun_from_default_route_only
 from calls.settings import MAX_MESSAGE, CallSettings, ice_servers
 from calls.tracing import flush_traces, start_tracing
 from calls.turn_detector import load as load_turn_models
 from calls.usage_meter import build_reporter
 from usage import UsageReporter
+
+ask_stun_from_default_route_only()
 
 
 class Worker:
