@@ -15,10 +15,15 @@ button, input, textarea { font: inherit; }
 button { cursor: pointer; touch-action: manipulation; }
 button:disabled { cursor: not-allowed; opacity: .45; }
 button, input, textarea { -webkit-tap-highlight-color: transparent; }
+/* One focus ring: 2px mid-grey with a 2px gap. Lighter on the dark card, darker on the white one. */
 button:focus-visible, input:focus-visible, [tabindex]:focus-visible {
-  outline: 2px solid #d4d4d8;
-  outline-offset: 4px;
+  outline: 2px solid #a1a1aa;
+  outline-offset: 2px;
 }
+.tt-card[data-surface="light"] :is(button, [tabindex]):focus-visible { outline-color: #71717a; }
+/* Every button: a hover shade that fades in, and a slight press. (scale, not transform: entry animations own transform.) */
+button { transition: background-color .2s ease, color .2s ease, filter .2s ease, scale .12s ease; }
+button:active:not(:disabled) { scale: .97; }
 p, h2 { margin: 0; }
 .tt-icon { width: 20px; height: 20px; flex-shrink: 0; }
 #trainertwin-widget { height: 100svh; min-height: 0; }
@@ -132,11 +137,14 @@ p, h2 { margin: 0; }
 .tt-input[data-active="false"] { transform: translateY(6px); }
 .tt-intro-button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 999px; background: transparent; color: #fafafa; font-size: 15px; font-weight: 600; }
 .tt-intro-button svg { flex-shrink: 0; }
-.tt-intro-button:hover:not(:disabled) { background: #ffffff14; }
-.tt-intro-button:focus-visible { outline-color: #0a0a0a; }
+/* Its face swap (.tt-pill-face) plus the shared hover fade and press. */
+.tt-intro-button:not([data-active="false"]) {
+  transition: opacity .22s ease .08s, transform .35s cubic-bezier(.22,1,.36,1) .08s, visibility 0s, background-color .2s ease, scale .12s ease;
+}
+.tt-intro-button:hover:not(:disabled) { background: #27272a; }
 /* The side slot clips its overflow while it animates open, so its buttons draw their focus ring inside the circle. */
-.tt-side-button:focus-visible { outline: 2px solid #0a0a0a; outline-offset: -4px; }
-.tt-side-submit:focus-visible { outline-color: #fafafa; outline-offset: -5px; }
+.tt-side-button:focus-visible { outline: 2px solid #71717a; outline-offset: -4px; }
+.tt-side-submit:focus-visible { outline-color: #a1a1aa; }
 /* No ring after a click or tap, when the widget moves focus to the next button itself; keyboard users keep theirs. */
 [data-input="pointer"] :is(button, input, [tabindex]):focus-visible { outline: none; }
 .tt-input {
@@ -154,7 +162,7 @@ p, h2 { margin: 0; }
   display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; border-radius: 999px;
   animation: tt-pop-in .3s cubic-bezier(.22,1,.36,1) both;
 }
-.tt-intro-change { border: 0; background: #f4f4f5; color: #52525b; transition: background-color .2s ease, color .2s ease; }
+.tt-intro-change { border: 0; background: #f4f4f5; color: #52525b; }
 .tt-intro-change:hover { background: #e4e4e7; color: #0a0a0a; }
 .tt-side-submit { border: 0; background: #0a0a0a; color: #fafafa; }
 .tt-side-submit:hover:not(:disabled) { background: #27272a; }
@@ -188,12 +196,11 @@ textarea.tt-field { resize: none; display: block; }
   padding: 12px 20px;
   color: var(--tt-on-accent, #111111);
   background: var(--tt-action);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
   line-height: 20px;
-  transition: filter .2s, transform .2s;
 }
-.tt-primary:hover:not(:disabled) { filter: brightness(.92); transform: translateY(-1px); }
+.tt-primary:hover:not(:disabled) { filter: brightness(.92); }
 .tt-call { display: flex; flex-direction: column; gap: 12px; width: 100%; align-self: center; }
 .tt-call-meta { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; align-items: center; gap: 8px; }
 .tt-countdown { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); color: #a1a1aa; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -225,14 +232,13 @@ textarea.tt-field { resize: none; display: block; }
   border-radius: 50%;
   background: #ffffff06;
   color: #fafafa;
-  transition: background .2s, transform .2s;
 }
 .tt-secondary { background: #18181b; }
 .tt-secondary:hover:not(:disabled) { background: var(--tt-mute-hover, #27272a); }
 .tt-secondary[aria-pressed="true"] { --tt-mute-hover: #e4e4e7; background: #fafafa; color: #000000; }
 .tt-mute[aria-pressed="false"] .tt-icon:last-child, .tt-mute[aria-pressed="true"] .tt-icon:first-child { display: none; }
 .tt-end { background: #d8464d; color: #fff; border-color: transparent; }
-.tt-end:hover { background: #bd363e; }
+.tt-end:hover:not(:disabled) { background: #bd363e; }
 .tt-playback-hint { color: #d4d4d8; font-size: 12px; line-height: 20px; text-align: center; }
 .tt-call-actions { display: grid; gap: 12px; text-align: center; }
 .tt-call-title { font-size: 20px; font-weight: 500; line-height: 24px; letter-spacing: -.4px; }
